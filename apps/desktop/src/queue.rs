@@ -22,6 +22,9 @@ impl Queue {
             path,
         });
     }
+    pub fn results_empty(&self) -> bool {
+        self.results.is_empty()
+    }
     pub fn busy(&self) -> bool {
         self.running.is_some() || !self.jobs.is_empty()
     }
@@ -31,7 +34,7 @@ impl Queue {
                 Err(mpsc::TryRecvError::Empty) => return,
                 result => {
                     self.results
-                        .push_front(result.unwrap_or_else(|_| "Render worker disconnected".into()));
+                        .push_front(result.unwrap_or_else(|_| "렌더 프로세스 연결 끊김".into()));
                     self.results.truncate(20);
                     self.running = None;
                 }
@@ -49,8 +52,8 @@ impl Queue {
                         .and_then(|tools| tools.render(&job.project, &job.settings, &job.path))
                 };
                 let status = match result {
-                    Ok(()) => "Saved".into(),
-                    Err(e) => format!("Failed: {e:#}"),
+                    Ok(()) => "저장 완료".into(),
+                    Err(e) => format!("오류  {e:#}"),
                 };
                 let _ = tx.send(format!("{}  {status}", job.path.display()));
                 ctx.request_repaint();
@@ -61,13 +64,13 @@ impl Queue {
         if let Some((path, _)) = &self.running {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(format!("Rendering {}", path.display()));
+                ui.label(format!("내보내는 중   {}", path.display()));
             });
         }
         let mut remove = None;
         for (i, job) in self.jobs.iter().enumerate() {
             ui.horizontal(|ui| {
-                if ui.button("Dequeue").clicked() {
+                if ui.button("대기 취소").clicked() {
                     remove = Some(i);
                 }
                 ui.label(job.path.display().to_string());

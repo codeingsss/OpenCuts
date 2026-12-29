@@ -2,6 +2,31 @@ use super::*;
 use opencuts_core::Project;
 use tempfile::NamedTempFile;
 
+/// Apply clip geometry after fitting the source to the output canvas.
+fn geometry(a: opencuts_core::Adjust, w: u32, h: u32) -> String {
+    let mut chain = String::new();
+    if a.flip {
+        chain.push_str(",hflip");
+    }
+    if a.rotation != 0 {
+        chain.push_str(&format!(
+            ",rotate={}*PI/180:ow=rotw({}*PI/180):oh=roth({}*PI/180):c=black@0",
+            a.rotation, a.rotation, a.rotation
+        ));
+    }
+    let dx = i64::from(w) * i64::from(a.x) / 100;
+    let dy = i64::from(h) * i64::from(a.y) / 100;
+    if a.scale != 100 {
+        chain.push_str(&format!(
+            ",scale='max(2,trunc(iw*{}/200)*2)':'max(2,trunc(ih*{}/200)*2)'",
+            a.scale, a.scale
+        ));
+    }
+    if a.rotation != 0 || a.scale != 100 || dx != 0 || dy != 0 {
+        chain.push_str(&format!(",pad='max(iw,{w})+{}':'max(ih,{h})+{}':(ow-iw)/2+{dx}:(oh-ih)/2+{dy}:black@0,crop={w}:{h}:(iw-ow)/2:(ih-oh)/2",dx.abs()*2,dy.abs()*2));
+    }
+    chain
+}
 fn color_filter(s: &Settings) -> String {
     if s.color == "Source" {
         return String::new();
@@ -65,7 +90,88 @@ impl Tools {
         format!("{} failed its device check at {}x{} {} fps. Try libx264, Auto and yuv420p or change the driver / dimensions",s.encoder,s.width,s.height,s.fps))?;
         Ok(())
     }
-    /// Compatibility entry point for callers using the original preset.
+    pub(crate) fn sequence(
+        &self,
+        p: &Project,
+        s: &Settings,
+        video: bool,
+        audio: &[usize],
+    ) -> Result<Command> {
+        let mut cmd = self.tool("ffmpeg");
+        cmd.args(["-v", "error", "-nostdin"]);
+        let mut graph = String::new();
+        let mut inputs = String::new();
+        let convert = color_filter(s);
+        let (w, h) = (s.width, s.height);
+        for (i, c) in p.clips.iter().enumerate() {
+            ensure!(c.path.is_file(), "Missing media: {}", c.path.display());
+            let len = format!("{:.9}", (c.end - c.start) as f64 / 1e9);
+            cmd.args([
+                "-protocol_whitelist",
+                "file",
+                "-ss",
+                &format!("{:.9}", c.start as f64 / 1e9),
+                "-t",
+                &len,
+                "-i",
+            ])
+            .arg(&c.path);
+            if video {
+                let alpha = if s.pixel == "rgba" || s.pixel == "argb" || s.pixel.starts_with("yuva")
+                {
+                    "format=rgba,"
+                } else {
+                    ""
+                };
+                let transform = geometry(c.adjust, w, h);
+                graph.push_str(&format!("[{i}:V:0]setpts=PTS-STARTPTS,{convert}{alpha}scale={w}:{h}:force_original_aspect_ratio=decrease:reset_sar=1,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1{transform},setsar=1,tpad=stop_mode=clone:stop_duration={len},trim=duration={len}[v{i}];"));
+                inputs.push_str(&format!("[v{i}]"));
+            }
+            for (slot, track) in audio.iter().enumerate() {
+                let hz = s.sample_rate;
+                if *track >= c.audio.len() {
+                    graph.push_str(&format!("anullsrc=r={hz}:cl=stereo:d={len}[a{i}_{slot}];"));
+                } else {
+                    let gain = if c.adjust.mute {
+                        "volume=0,".into()
+                    } else if c.adjust.gain_db != 0 {
+                        format!("volume={}dB,", c.adjust.gain_db)
+                    } else {
+                        String::new()
+                    };
+                    graph.push_str(&format!("[{i}:a:{track}]{gain}aresample={hz}:async=1:first_pts=0,aformat=channel_layouts=stereo,apad,atrim=duration={len}[a{i}_{slot}];"));
+                }
+                inputs.push_str(&format!("[a{i}_{slot}]"));
+            }
+        }
+        for track in audio {
+            ensure!(
+                p.clips.iter().any(|c| c.audio.len() > *track)
+                    || (*track == 0 && p.clips.iter().all(|c| c.audio.is_empty())),
+                "Audio index {track} unavailable. Choose an existing stream or disable audio"
+            );
+        }
+        graph.push_str(&format!(
+            "{inputs}concat=n={}:v={}:a={}",
+            p.clips.len(),
+            usize::from(video),
+            audio.len()
+        ));
+        if video {
+            graph.push_str("[sequence]");
+        }
+        for j in 0..audio.len() {
+            graph.push_str(&format!("[out{j}]"));
+        }
+        if video {
+            graph.push_str(&format!(";[sequence]fps={},format={}", s.fps, s.pixel));
+            graph.push_str("[video]");
+        }
+        cmd.args(["-filter_complex", &graph]);
+        Ok(cmd)
+    }
+
+    /// Backward compatible preset.
     pub fn export(&self, p: &Project, encoder: &str, target: &Path) -> Result<()> {
         self.render(
             p,
@@ -125,69 +231,8 @@ impl Tools {
         {
             self.test_device(s)?;
         }
-        let mut cmd = self.tool("ffmpeg");
-        cmd.args(["-v", "error", "-nostdin"]);
-        let mut graph = String::new();
-        let mut inputs = String::new();
-        let convert = color_filter(s);
-        let (w, h) = (s.width, s.height);
-        for (i, c) in p.clips.iter().enumerate() {
-            ensure!(c.path.is_file(), "Missing media: {}", c.path.display());
-            let len = format!("{:.9}", (c.end - c.start) as f64 / 1e9);
-            cmd.args([
-                "-protocol_whitelist",
-                "file",
-                "-ss",
-                &format!("{:.9}", c.start as f64 / 1e9),
-                "-t",
-                &len,
-                "-i",
-            ])
-            .arg(&c.path);
-            if video {
-                let alpha = if s.pixel == "rgba" || s.pixel == "argb" || s.pixel.starts_with("yuva")
-                {
-                    "format=rgba,"
-                } else {
-                    ""
-                };
-                graph.push_str(&format!("[{i}:V:0]setpts=PTS-STARTPTS,{convert}{alpha}scale={w}:{h}:force_original_aspect_ratio=decrease:reset_sar=1,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,tpad=stop_mode=clone:stop_duration={len},trim=duration={len}[v{i}];"));
-                inputs.push_str(&format!("[v{i}]"));
-            }
-            for (slot, track) in audio.iter().enumerate() {
-                let hz = s.sample_rate;
-                if *track >= c.audio.len() {
-                    graph.push_str(&format!("anullsrc=r={hz}:cl=stereo:d={len}[a{i}_{slot}];"));
-                } else {
-                    graph.push_str(&format!("[{i}:a:{track}]aresample={hz}:async=1:first_pts=0,aformat=channel_layouts=stereo,apad,atrim=duration={len}[a{i}_{slot}];"));
-                }
-                inputs.push_str(&format!("[a{i}_{slot}]"));
-            }
-        }
-        for track in audio {
-            ensure!(
-                p.clips.iter().any(|c| c.audio.len() > *track)
-                    || (*track == 0 && p.clips.iter().all(|c| c.audio.is_empty())),
-                "Audio index {track} unavailable. Choose an existing stream or disable audio"
-            );
-        }
-        graph.push_str(&format!(
-            "{inputs}concat=n={}:v={}:a={}",
-            p.clips.len(),
-            usize::from(video),
-            audio.len()
-        ));
-        if video {
-            graph.push_str("[sequence]");
-        }
-        for j in 0..audio.len() {
-            graph.push_str(&format!("[out{j}]"));
-        }
-        if video {
-            graph.push_str(&format!(";[sequence]fps={},format={}", s.fps, s.pixel));
-            graph.push_str("[video]");
-        }
-        cmd.args(["-filter_complex", &graph]);
+        let mut cmd = self.sequence(p, s, video, audio)?;
+
         if video {
             cmd.args(["-map", "[video]"]);
             s.video_args(&mut cmd);
@@ -246,7 +291,7 @@ impl Tools {
         if video {
             let stream = picture.context("Video missing from output")?;
             ensure!(
-                stream["width"] == w && stream["height"] == h,
+                stream["width"] == s.width && stream["height"] == s.height,
                 "Encoder changed resolution. Try software encoding"
             );
             ensure!(

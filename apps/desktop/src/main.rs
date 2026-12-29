@@ -1,16 +1,21 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod bin;
+mod monitor;
 mod output;
 mod queue;
+mod skin;
 mod timeline;
-use anyhow::{Result, ensure};
+mod workspace;
+use anyhow::Result;
 use eframe::egui;
 use opencuts_core::{Command, Project};
 use opencuts_media::Tools;
-use opencuts_project::{load, save};
-use rfd::FileDialog;
+use opencuts_project::load;
+
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 enum Event {
-    Open(Project),
+    Open(Project, String),
     Edited(Project),
     Info(String),
     Ready(Vec<String>),
@@ -20,6 +25,9 @@ enum Event {
 struct Editor {
     project: Project,
     selected: usize,
+    monitor: monitor::Monitor,
+    lane: timeline::Timeline,
+    startup: Option<std::path::PathBuf>,
     pending: Option<Receiver<Result<Event>>>,
     status: String,
     undo: Vec<Project>,
@@ -27,6 +35,14 @@ struct Editor {
     output: output::Panel,
     renders: queue::Queue,
     dirty: bool,
+    inspector_drag: Option<usize>,
+    hide_bin: bool,
+    hide_inspector: bool,
+    focus_mode: bool,
+    media: bin::Bin,
+    tab: usize,
+    title: Option<String>,
+    jobs_open: bool,
 }
 
 impl Editor {
@@ -41,6 +57,11 @@ impl Editor {
     }
     fn accept(&mut self, e: Event) {
         self.status.clear();
+        if let Event::Saved(label) = &e {
+            self.title = Some(bin::name(std::path::Path::new(
+                label.trim_start_matches("저장 완료  "),
+            )));
+        }
         match e {
             Event::Ready(encoders) => {
                 self.output.encoders = encoders;
@@ -51,17 +72,35 @@ impl Editor {
                 self.status = s;
                 self.dirty = false;
             }
-            Event::Open(p) => {
+            Event::Open(p, title) => {
+                self.title = Some(title);
+                self.media = bin::Bin::default();
                 self.project = p;
+                self.monitor.reset(0);
+                self.monitor.track = self
+                    .project
+                    .clips
+                    .iter()
+                    .any(|c| !c.audio.is_empty())
+                    .then_some(0);
                 self.undo.clear();
                 self.redo.clear();
                 self.selected = 0;
                 self.dirty = false;
+                self.tab = 0;
             }
             Event::Edited(p) => {
-                if p.clips.len() > self.project.clips.len() {
+                if p.clips.len() > self.project.clips.len()
+                    && p.clips.starts_with(&self.project.clips)
+                {
                     self.selected = p.clips.len() - 1;
+                    self.monitor.reset(self.project.duration());
+                    if self.project.clips.is_empty() {
+                        self.monitor.track = (!p.clips[0].audio.is_empty()).then_some(0);
+                    }
                 }
+                self.monitor
+                    .reset(self.monitor.position.min(p.duration().saturating_sub(1)));
                 self.undo.push(std::mem::replace(&mut self.project, p));
                 if self.undo.len() > 50 {
                     self.undo.remove(0);
@@ -74,122 +113,33 @@ impl Editor {
             }
         }
     }
+    /// A single slider gesture creates one undo snapshot even over many paints.
+    fn adjust(&mut self, ctx: &egui::Context, index: usize, value: opencuts_core::Adjust) {
+        let held = ctx.input(|i| i.pointer.primary_down());
+        let coalesce = self.inspector_drag == Some(index);
+        let selected_drag = held.then_some(index);
+        match self.project.apply(Command::Adjust { index, value }) {
+            Ok(next) if coalesce => {
+                self.project = next;
+                self.monitor.reset(self.monitor.position);
+                self.dirty = true;
+                self.redo.clear();
+            }
+            Ok(next) => {
+                self.accept(Event::Edited(next));
+                self.inspector_drag = selected_drag;
+            }
+            Err(e) => self.status = e.to_string(),
+        }
+    }
     fn edit(&mut self, cmd: Command) {
         match self.project.apply(cmd) {
             Ok(p) => self.accept(Event::Edited(p)),
             Err(e) => self.status = e.to_string(),
         }
     }
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        ui.horizontal_wrapped(|ui| {
-            ui.heading(
-                egui::RichText::new("OpenCuts").color(egui::Color32::from_rgb(87, 222, 195)),
-            );
-            if ui.button("Import video").clicked()
-                && let Some(path) = FileDialog::new().pick_file()
-            {
-                let p = self.project.clone();
-
-                self.task(&ctx, move || {
-                    Ok(Event::Edited(p.apply(Command::Append(
-                        Tools::discover()?.probe(&path)?,
-                    ))?))
-                });
-            }
-            if ui.button("Open project").clicked()
-                && (!self.dirty
-                    || rfd::MessageDialog::new()
-                        .set_title("Discard unsaved edits?")
-                        .set_buttons(rfd::MessageButtons::YesNo)
-                        .show()
-                        == rfd::MessageDialogResult::Yes)
-                && let Some(path) = FileDialog::new()
-                    .add_filter("OpenCuts", &["ocproject"])
-                    .pick_file()
-            {
-                self.task(&ctx, move || Ok(Event::Open(load(&path)?)));
-            }
-            if ui.button("Save as").clicked()
-                && let Some(path) = FileDialog::new()
-                    .set_file_name("edit.ocproject")
-                    .save_file()
-            {
-                let p = self.project.clone();
-                self.task(&ctx, move || {
-                    save(&p, &path)?;
-                    Ok(Event::Saved(format!("Saved {}", path.display())))
-                });
-            }
-            if ui
-                .add_enabled(!self.undo.is_empty(), egui::Button::new("Undo"))
-                .clicked()
-                && let Some(p) = self.undo.pop()
-            {
-                self.redo.push(std::mem::replace(&mut self.project, p));
-                self.dirty = true;
-            }
-            if ui
-                .add_enabled(!self.redo.is_empty(), egui::Button::new("Redo"))
-                .clicked()
-                && let Some(p) = self.redo.pop()
-            {
-                self.undo.push(std::mem::replace(&mut self.project, p));
-                self.dirty = true;
-            }
-            if ui.button("Theme").clicked() {
-                ctx.set_visuals(if ui.visuals().dark_mode {
-                    egui::Visuals::light()
-                } else {
-                    egui::Visuals::dark()
-                });
-            }
-        });
-    }
-    fn inspector(&mut self, ui: &mut egui::Ui) {
-        let i = self.selected;
-        let Some(c) = self.project.clips.get(i).cloned() else {
-            ui.heading("Import video to start");
-            return;
-        };
-        ui.heading(c.path.file_name().unwrap_or_default().to_string_lossy());
-        ui.label(format!("{}   |   {}", c.codec, c.audio.join(" / ")));
-        let ctx = ui.ctx().clone();
-        let mut a = c.start as f64 / 1e9;
-        let mut b = c.end as f64 / 1e9;
-        ui.horizontal_wrapped(|ui| {
-            ui.label("In / Out (s)");
-            let left = ui.add(egui::DragValue::new(&mut a).speed(0.01).max_decimals(6));
-            let right = ui.add(egui::DragValue::new(&mut b).speed(0.01).max_decimals(6));
-            if left.changed() || right.changed() {
-                self.edit(Command::Trim {
-                    index: i,
-                    start: (a * 1e9).round() as u64,
-                    end: (b * 1e9).round() as u64,
-                });
-            }
-            if ui.button("Split halfway").clicked() {
-                self.edit(Command::Split {
-                    index: i,
-                    at: c.start + (c.end - c.start) / 2,
-                });
-            }
-            if ui.button("Remove").clicked() {
-                self.edit(Command::Remove(i));
-            }
-            if ui.button("Play selection").clicked() {
-                self.task(&ctx, move || {
-                    ensure!(
-                        Tools::discover()?.play(&c)?.wait()?.success(),
-                        "Playback failed"
-                    );
-                    Ok(Event::Info("Playback ended".into()))
-                });
-            }
-        });
-        if ui.button("Export settings").clicked() {
-            self.output.open = true;
-        }
+    fn launch_project(&mut self, ctx: &egui::Context, path: std::path::PathBuf) {
+        self.task(ctx, move || Ok(Event::Open(load(&path)?, bin::name(&path))));
     }
 }
 impl eframe::App for Editor {
@@ -208,54 +158,121 @@ impl eframe::App for Editor {
         self.selected = self
             .selected
             .min(self.project.clips.len().saturating_sub(1));
+        if self.pending.is_none()
+            && let Some(path) = self.startup.take()
+        {
+            self.launch_project(ctx, path);
+        }
+        self.media.sync(&self.project);
         self.renders.update(ctx);
         if self.renders.busy() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.status =
-                "Wait for the current render before closing. Pending jobs can be removed.".into();
+                "렌더가 끝나면 닫을 수 있습니다. 대기 중인 작업은 대기열에서 취소할 수 있습니다."
+                    .into();
         } else if self.dirty
             && ctx.input(|i| i.viewport().close_requested())
             && rfd::MessageDialog::new()
-                .set_title("Discard unsaved edits and close?")
+                .set_title("저장하지 않은 변경을 버리고 닫을까요?")
                 .set_buttons(rfd::MessageButtons::YesNo)
                 .show()
                 != rfd::MessageDialogResult::Yes
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
+        if self.output.open {
+            self.output.still = self.monitor.snapshot();
+        } else {
+            self.output.still = None;
+        }
+
         if self.pending.is_none()
             && let Some((settings, path)) = self.output.show(ctx, &self.project)
         {
             self.renders.enqueue(self.project.clone(), settings, path);
             ctx.request_repaint();
         }
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_enabled_ui(self.pending.is_none(), |ui| {
-                self.toolbar(ui);
-                ui.separator();
-                self.inspector(ui);
-                ui.add_space(18.);
-                timeline::draw(ui, &self.project, &mut self.selected);
-            });
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                self.renders.draw(ui);
-                ui.label(&self.status);
-            });
-        });
+        self.workspace(ctx);
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            self.inspector_drag = None;
+        }
+        if self.output.open {
+            ctx.layer_painter(egui::LayerId::background()).rect_filled(
+                ctx.screen_rect(),
+                0.,
+                egui::Color32::from_black_alpha(115),
+            );
+        }
     }
 }
 fn main() -> eframe::Result {
     eframe::run_native(
         "OpenCuts",
-        eframe::NativeOptions::default(),
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([1440., 900.])
+                .with_min_inner_size([980., 680.]),
+            ..Default::default()
+        },
         Box::new(|cc| {
+            skin::apply(&cc.egui_ctx);
             let mut editor = Editor {
                 ..Default::default()
             };
+            let startup = std::env::args_os()
+                .nth(1)
+                .map(std::path::PathBuf::from)
+                .filter(|p| p.extension().is_some_and(|v| v == "ocproject"));
+            editor.startup = startup;
             editor.task(&cc.egui_ctx, || {
                 Ok(Event::Ready(Tools::discover()?.encoders()?))
             });
             Ok(Box::new(editor))
         }),
     )
+}
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    #[test]
+    fn slider_drag_creates_one_history_step() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::default();
+        editor.project.clips.push(opencuts_core::Clip {
+            path: std::env::current_exe().unwrap(),
+            start: 0,
+            end: 4_000_000_000,
+            duration: 4_000_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            adjust: Default::default(),
+        });
+        let held = egui::Event::PointerButton {
+            pos: egui::Pos2::ZERO,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![held],
+                ..Default::default()
+            },
+            |ctx| {
+                for scale in 101..=151 {
+                    editor.adjust(
+                        ctx,
+                        0,
+                        opencuts_core::Adjust {
+                            scale,
+                            ..Default::default()
+                        },
+                    );
+                }
+            },
+        );
+        assert_eq!(editor.project.clips[0].adjust.scale, 151);
+        assert_eq!(editor.undo.len(), 1);
+        assert_eq!(editor.undo[0].clips[0].adjust.scale, 100);
+    }
 }

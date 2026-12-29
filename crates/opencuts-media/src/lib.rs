@@ -47,7 +47,13 @@ impl Tools {
         Ok(Self(PathBuf::new()))
     }
     fn tool(&self, name: &str) -> Command {
-        Command::new(self.0.join(name))
+        let mut command = Command::new(self.0.join(name));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        command
     }
     /// Inspect a finite local video and retain all audio stream names.
     pub fn probe(&self, path: &Path) -> Result<Clip> {
@@ -96,6 +102,7 @@ impl Tools {
             })
             .collect();
         Ok(Clip {
+            adjust: Default::default(),
             path,
             start: 0,
             end,
@@ -143,6 +150,8 @@ impl Tools {
             .spawn()?)
     }
 }
+pub mod assets;
 mod export;
+pub mod preview;
 mod settings;
 pub use settings::{FORMATS, Settings};

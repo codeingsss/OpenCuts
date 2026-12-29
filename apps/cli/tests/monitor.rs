@@ -1,0 +1,122 @@
+use anyhow::{Result, ensure};
+use opencuts_core::{Command, Project};
+use opencuts_media::{
+    Tools,
+    preview::{Pipe, SIZE, timestamp},
+};
+use std::{process::Command as Process, sync::mpsc::RecvTimeoutError, time::Duration};
+
+fn receive(pipe: Pipe) -> Result<Vec<Vec<u8>>> {
+    let mut chunks = Vec::new();
+    loop {
+        match pipe.blocks.recv_timeout(Duration::from_secs(5)) {
+            Ok(frame) => chunks.push(frame?),
+            Err(RecvTimeoutError::Disconnected) => return Ok(chunks),
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+#[test]
+fn monitor_clock() {
+    assert_eq!(timestamp(30), 1_000_000_000);
+    assert_eq!(timestamp(1_080_000), 36_000_000_000_000);
+}
+#[test]
+#[ignore = "Uses private FFmpeg installation"]
+fn two_cuts() -> Result<()> {
+    let tools = Tools::discover()?;
+    let dir = tempfile::tempdir()?;
+    let mut p = Project::default();
+    for color in ["red", "blue"] {
+        let path = dir.path().join(format!("{color}.mkv"));
+        let result = Process::new(tools.0.join("ffmpeg"))
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("color={color}:s=320x180:r=30:d=1"),
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=48000:d=1",
+                "-c:v",
+                "libx264",
+                "-c:a",
+                "pcm_s16le",
+            ])
+            .arg(&path)
+            .status()?;
+        ensure!(result.success(), "Sample creation failed");
+        let mut c = tools.probe(&path)?;
+        c.start = 200_000_000;
+        c.end = 700_000_000;
+        p = p.apply(Command::Append(c))?;
+    }
+    let images = receive(tools.preview(&p, false)?)?;
+    assert_eq!(images.len(), 30);
+    for (i, frame) in images.iter().enumerate() {
+        assert_eq!(frame.len(), SIZE[0] * SIZE[1] * 3);
+        assert!(
+            frame[if i < 15 { 0 } else { 2 }] > 240,
+            "Wrong color at {i}"
+        );
+    }
+    let samples = receive(tools.monitor(&p, 0)?)?;
+    assert_eq!(samples.iter().map(Vec::len).sum::<usize>(), 48000 * 4);
+    assert!(samples.iter().flatten().all(|v| *v == 0));
+    let after = p.interval(500_000_000, p.duration())?;
+    let still = receive(tools.preview(&after, true)?)?;
+    assert_eq!(still.len(), 1);
+    assert!(still[0][2] > 240);
+    let src = &p.clips[0];
+    let thumb = tools.thumbnail(src)?;
+    assert_eq!(thumb.len(), 192 * 108 * 3);
+    assert!(thumb[0] > 240);
+    let peaks = tools.peaks(src)?;
+    assert_eq!(peaks.len(), 2048);
+    assert!(peaks.iter().all(|p| *p == 0.));
+    let transformed = p.apply(Command::Adjust {
+        index: 0,
+        value: opencuts_core::Adjust {
+            scale: 50,
+            x: 20,
+            rotation: 30,
+            flip: true,
+            gain_db: -8,
+            ..Default::default()
+        },
+    })?;
+    let altered = receive(tools.preview(&transformed, true)?)?;
+    let sample = |rgb: &[u8], x: usize, y: usize| rgb[(SIZE[0] * y + x) * 3];
+    assert!(sample(&altered[0], 5, 5) < 10);
+    assert!(sample(&altered[0], 448, 180) > 240);
+    let dest = dir.path().join("adjusted.mp4");
+    tools.render(
+        &transformed,
+        &opencuts_media::Settings {
+            width: 640,
+            height: 360,
+            ..Default::default()
+        },
+        &dest,
+    )?;
+    let decoded = Process::new(tools.0.join("ffmpeg"))
+        .args(["-v", "error", "-i"])
+        .arg(&dest)
+        .args([
+            "-frames:v",
+            "1",
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ])
+        .output()?;
+    assert!(decoded.status.success());
+    assert!(sample(&decoded.stdout, 5, 5) < 10);
+    assert!(sample(&decoded.stdout, 448, 180) > 235);
+    Ok(())
+}

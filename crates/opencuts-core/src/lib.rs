@@ -3,6 +3,31 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Non-destructive adjustments. Position is a percentage of the output canvas.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Adjust {
+    pub scale: u16,
+    pub x: i16,
+    pub y: i16,
+    pub rotation: i16,
+    pub flip: bool,
+    pub gain_db: i16,
+    pub mute: bool,
+}
+impl Default for Adjust {
+    fn default() -> Self {
+        Self {
+            scale: 100,
+            x: 0,
+            y: 0,
+            rotation: 0,
+            flip: false,
+            gain_db: 0,
+            mute: false,
+        }
+    }
+}
 /// Half-open video interval with an absolute local source.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Clip {
@@ -12,6 +37,8 @@ pub struct Clip {
     pub duration: u64,
     pub codec: String,
     pub audio: Vec<String>,
+    #[serde(default)]
+    pub adjust: Adjust,
 }
 
 /// Versioned project snapshot.
@@ -34,8 +61,31 @@ impl Default for Project {
 pub enum Command {
     Append(Clip),
     Remove(usize),
-    Trim { index: usize, start: u64, end: u64 },
-    Split { index: usize, at: u64 },
+    Adjust {
+        index: usize,
+        value: Adjust,
+    },
+    /// Move a clip to a final index, closing the old gap and inserting at the destination.
+    Move {
+        index: usize,
+        to: usize,
+    },
+    /// Copy a clip directly after its current position.
+    Duplicate(usize),
+    /// Replace all references to the selected path without losing trims or splits.
+    Relink {
+        index: usize,
+        source: Clip,
+    },
+    Trim {
+        index: usize,
+        start: u64,
+        end: u64,
+    },
+    Split {
+        index: usize,
+        at: u64,
+    },
 }
 
 impl Project {
@@ -48,11 +98,36 @@ impl Project {
                 c.path.is_absolute() && c.start < c.end && c.end <= c.duration,
                 "Invalid source or range"
             );
+            let a = c.adjust;
+            ensure!(
+                (1..=400).contains(&a.scale)
+                    && (-100..=100).contains(&a.x)
+                    && (-100..=100).contains(&a.y)
+                    && (-360..=360).contains(&a.rotation)
+                    && (-90..=24).contains(&a.gain_db),
+                "Invalid clip adjustment"
+            );
             total = total
                 .checked_add(c.end - c.start)
                 .ok_or_else(|| anyhow::anyhow!("Sequence too long"))?;
         }
         Ok(())
+    }
+    /// Total duration in nanoseconds of a validated project.
+    pub fn duration(&self) -> u64 {
+        self.clips.iter().map(|c| c.end - c.start).sum()
+    }
+    /// Map timeline nanoseconds to a clip index and absolute source nanoseconds.
+    /// An exact edit boundary belongs to the clip on its right.
+    pub fn locate(&self, mut time: u64) -> Option<(usize, u64)> {
+        for (i, c) in self.clips.iter().enumerate() {
+            let len = c.end - c.start;
+            if time < len {
+                return Some((i, c.start + time));
+            }
+            time -= len;
+        }
+        None
     }
     /// Slice the timeline at [start,end) in nanoseconds without changing source offsets.
     /// Reject empty or out-of-bounds requests.
@@ -80,7 +155,41 @@ impl Project {
         let mut next = self.clone();
         let clips = &mut next.clips;
         match cmd {
+            Command::Adjust { index, value } => {
+                let c = clips
+                    .get_mut(index)
+                    .ok_or_else(|| anyhow::anyhow!("Missing clip"))?;
+                c.adjust = value;
+            }
             Command::Append(c) => clips.push(c),
+            Command::Move { index, to } => {
+                ensure!(index < clips.len() && to < clips.len(), "Missing clip");
+                let c = clips.remove(index);
+                clips.insert(to, c);
+            }
+            Command::Duplicate(i) => {
+                ensure!(i < clips.len(), "Missing clip");
+                clips.insert(i + 1, clips[i].clone());
+            }
+            Command::Relink { index, source } => {
+                let old = clips
+                    .get(index)
+                    .ok_or_else(|| anyhow::anyhow!("Missing clip"))?
+                    .path
+                    .clone();
+                for c in clips.iter_mut().filter(|c| c.path == old) {
+                    ensure!(
+                        c.end <= source.duration,
+                        "Replacement is shorter than an existing trim"
+                    );
+                    let (start, end) = (c.start, c.end);
+                    let adjust = c.adjust;
+                    *c = source.clone();
+                    c.adjust = adjust;
+                    c.start = start;
+                    c.end = end;
+                }
+            }
             Command::Remove(i) => {
                 ensure!(i < clips.len(), "Missing clip");
                 clips.remove(i);
@@ -118,6 +227,7 @@ mod tests {
             end: 20,
             duration: 30,
             codec: "test".into(),
+            adjust: Adjust::default(),
             audio: vec![],
         }))?;
         for at in [0, 10, 20, 21] {
@@ -125,9 +235,25 @@ mod tests {
         }
         let q = p.apply(Command::Split { index: 0, at: 14 })?;
         assert_eq!((q.clips[0].end, q.clips[1].start), (14, 14));
+        assert_eq!(q.duration(), 10);
+        assert_eq!(q.locate(4), Some((1, 14)));
+        assert_eq!(q.locate(10), None);
         let slice = q.interval(2, 8)?;
         assert_eq!(slice.clips[0].start, 12);
         assert_eq!(slice.clips[1].end, 18);
+        let moved = q.apply(Command::Move { index: 1, to: 0 })?;
+        assert_eq!(moved.clips[0], q.clips[1]);
+        let copied = moved.apply(Command::Duplicate(0))?;
+        assert_eq!(copied.clips[1], copied.clips[0]);
+        let mut source = q.clips[0].clone();
+        source.path = source.path.with_extension("new");
+        let linked = q.apply(Command::Relink {
+            index: 0,
+            source: source.clone(),
+        })?;
+        assert!(linked.clips.iter().all(|c| c.path == source.path));
+        source.duration = 19;
+        assert!(q.apply(Command::Relink { index: 0, source }).is_err());
         assert!(p.interval(0, 11).is_err());
         assert_eq!(p.clips.len(), 1);
         Ok(())

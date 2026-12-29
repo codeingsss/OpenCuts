@@ -1,37 +1,505 @@
-use eframe::egui;
-use opencuts_core::Project;
-
-/// Lay out one second per 96 logical pixels and paint visible intervals.
-pub fn draw(ui: &mut egui::Ui, p: &Project, selected: &mut usize) {
-    ui.label("Video 1");
-    egui::ScrollArea::horizontal().show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.;
-            for (i, c) in p.clips.iter().enumerate() {
-                let width = (c.end - c.start) as f32 * 96e-9;
-                let (rect, response) =
-                    ui.allocate_exact_size(egui::vec2(width, 64.), egui::Sense::click());
-                if !ui.is_rect_visible(rect) {
-                    continue;
-                }
-                let color = if i == *selected {
-                    egui::Color32::from_rgb(20, 121, 113)
-                } else {
-                    egui::Color32::from_rgb(48, 75, 108)
-                };
-                let painter = ui.painter_at(rect);
-                painter.rect_filled(rect, 4., color);
-                painter.text(
-                    rect.left_center() + egui::vec2(6., 0.),
-                    egui::Align2::LEFT_CENTER,
-                    format!("{}  {:.3}s", i + 1, width / 96.),
-                    egui::FontId::proportional(14.),
-                    egui::Color32::WHITE,
+use crate::{
+    bin::{Bin, name},
+    monitor::Monitor,
+    skin::*,
+};
+use eframe::egui::{self, Align2, Color32 as C, FontId, Rect, Stroke, StrokeKind, pos2, vec2};
+use opencuts_core::{Command, Project};
+#[derive(Clone, Copy)]
+enum Drag {
+    In(usize),
+    Out(usize),
+    Move(usize),
+}
+pub struct Timeline {
+    drag: Option<Drag>,
+    anchor: f32,
+    zoom: f32,
+    snap: bool,
+    fit: bool,
+}
+impl Default for Timeline {
+    fn default() -> Self {
+        Self {
+            drag: None,
+            anchor: 0.,
+            zoom: 96.,
+            snap: true,
+            fit: true,
+        }
+    }
+}
+impl Timeline {
+    pub fn controls(&mut self, ui: &mut egui::Ui) {
+        if symbol(ui, "fit", "전체 구간 맞춤", true) {
+            self.fit = true;
+        }
+        if ui.small_button("+").clicked() {
+            self.zoom = (self.zoom * 1.5).min(3000.);
+            self.fit = false;
+        }
+        if ui
+            .add(
+                egui::Slider::new(&mut self.zoom, 0.001..=3000.)
+                    .show_value(false)
+                    .logarithmic(true),
+            )
+            .changed()
+        {
+            self.fit = false;
+        }
+        if ui.small_button("−").clicked() {
+            self.zoom = (self.zoom / 1.5).max(0.001);
+            self.fit = false;
+        }
+        ui.separator();
+        ui.toggle_value(&mut self.snap, "스냅")
+            .on_hover_text("클립 경계에 재생 헤드 정렬");
+    }
+    /// Paint only visible intervals. Coordinates are timeline nanoseconds.
+    pub fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Project,
+        selected: &mut usize,
+        m: &mut Monitor,
+        bin: &Bin,
+    ) -> Option<Command> {
+        let mut action = None;
+        let duration = p.duration();
+        let lane = ui.available_width() - 96.;
+        let has_audio = p.clips.iter().any(|c| !c.audio.is_empty());
+        if self.fit && duration > 0 {
+            self.zoom = ((lane - 55.).max(40.) * 1e9 / duration as f32).max(0.001);
+        }
+        let width = (duration as f64 * self.zoom as f64 / 1e9) as f32;
+        ui.horizontal_top(|ui| {
+            let (labels, _) = ui.allocate_exact_size(vec2(82., 154.), egui::Sense::hover());
+            let draw = |y, label, ink| {
+                ui.painter().text(
+                    labels.min + vec2(6., y),
+                    Align2::LEFT_CENTER,
+                    label,
+                    FontId::proportional(13.),
+                    ink,
                 );
-                if response.clicked() {
-                    *selected = i;
-                }
+            };
+            draw(64., "V1   영상", WHITE);
+            if has_audio {
+                draw(134., "A1   오디오", MUTED);
             }
+            egui::ScrollArea::horizontal()
+                .id_salt("sequence")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let (rect, response) = ui.allocate_exact_size(
+                        vec2(
+                            (width + 30.).max(ui.available_width()),
+                            if has_audio { 164. } else { 124. },
+                        ),
+                        egui::Sense::click_and_drag(),
+                    );
+                    if let Some(clip) = response.dnd_release_payload::<opencuts_core::Clip>() {
+                        action = Some(Command::Append((*clip).clone()));
+                    }
+                    let painter = ui.painter_at(rect);
+                    let viewport = painter.clip_rect();
+                    let origin = rect.left() + 7.;
+                    let x = |ns: u64| origin + (ns as f64 * self.zoom as f64 / 1e9) as f32;
+                    let at = |v: f32| {
+                        ((v - origin).max(0.) as f64 * 1e9 / self.zoom as f64).round() as u64
+                    };
+                    let mut seek = None;
+                    if response
+                        .dnd_hover_payload::<opencuts_core::Clip>()
+                        .is_some()
+                    {
+                        painter.rect_stroke(
+                            rect,
+                            5.,
+                            Stroke::new(2.0_f32, MINT),
+                            StrokeKind::Inside,
+                        );
+                    }
+                    if response.drag_started()
+                        && let Some(pointer) = ui.input(|i| i.pointer.press_origin())
+                        && pointer.y > rect.top() + 27.
+                        && pointer.y < rect.top() + 103.
+                    {
+                        self.anchor = pointer.x;
+                        let mut from = 0;
+                        for (i, c) in p.clips.iter().enumerate() {
+                            let to = from + (c.end - c.start);
+                            if i == *selected
+                                && x(to) - x(from) > 25.
+                                && (pointer.x - x(from)).abs() < 9.
+                            {
+                                self.drag = Some(Drag::In(i));
+                                break;
+                            }
+                            if i == *selected
+                                && x(to) - x(from) > 25.
+                                && (pointer.x - x(to)).abs() < 9.
+                            {
+                                self.drag = Some(Drag::Out(i));
+                                break;
+                            }
+                            if pointer.x >= x(from) && pointer.x < x(to) {
+                                self.drag = Some(Drag::Move(i));
+                                break;
+                            }
+                            from = to;
+                        }
+                    }
+                    if duration > 0
+                        && self.drag.is_none()
+                        && (response.clicked() || response.dragged())
+                        && let Some(pointer) = response.interact_pointer_pos()
+                    {
+                        seek = Some(at(pointer.x).min(duration - 1));
+                    }
+                    let tick = 10f64.powf((65. / self.zoom as f64).log10().ceil());
+                    let mut t = (at(viewport.left()) as f64 / 1e9 / tick).floor() * tick;
+                    let top = rect.top();
+                    let bottom = top + 103.;
+                    painter.rect_filled(
+                        Rect::from_min_max(
+                            pos2(rect.left(), top + 27.),
+                            pos2(rect.right(), bottom),
+                        ),
+                        5.,
+                        C::from_rgb(34, 38, 46),
+                    );
+                    if has_audio {
+                        painter.rect_filled(
+                            Rect::from_min_max(pos2(rect.left(), bottom + 5.), rect.max),
+                            5.,
+                            C::from_rgb(30, 36, 42),
+                        );
+                    }
+                    while t <= at(viewport.right()) as f64 / 1e9 {
+                        let px = x((t * 1e9).round() as u64);
+                        painter.text(
+                            pos2(px + 3., top + 2.),
+                            Align2::LEFT_TOP,
+                            format!("{:02}:{:04.1}", (t / 60.) as u64, t % 60.),
+                            FontId::monospace(10.5),
+                            MUTED,
+                        );
+                        for k in 0..5 {
+                            let xx = px + k as f32 * tick as f32 * self.zoom / 5.;
+                            painter.vline(
+                                xx,
+                                top + if k == 0 { 15. } else { 20. }..=top + 24.,
+                                Stroke::new(1.0_f32, BORDER),
+                            );
+                        }
+                        t += tick;
+                    }
+                    if p.clips.is_empty() {
+                        painter.text(
+                            pos2(origin + 18., top + 65.),
+                            Align2::LEFT_CENTER,
+                            "미디어를 가져오면 여기에 클립이 추가됩니다",
+                            FontId::proportional(13.),
+                            MUTED,
+                        );
+                        return;
+                    }
+                    let mut start = 0;
+                    for (i, c) in p.clips.iter().enumerate() {
+                        let end = start + (c.end - c.start);
+                        let item =
+                            Rect::from_min_max(pos2(x(start), top + 27.), pos2(x(end), bottom));
+                        if self.snap
+                            && let Some(ns) = seek
+                            && (x(ns) - x(start)).abs() <= 5.
+                        {
+                            seek = Some(start);
+                        }
+                        start = end;
+                        if item.left() > viewport.right() {
+                            break;
+                        }
+                        if !item.intersects(viewport) {
+                            continue;
+                        }
+                        let selected = i == *selected;
+                        let color = if selected {
+                            C::from_rgb(24, 107, 109)
+                        } else {
+                            C::from_rgb(42, 74, 107)
+                        };
+                        painter.rect_filled(item, 5., color);
+                        let inside = ui.painter_at(item);
+                        let art = bin.art.get(&c.path);
+                        let left = item.left().max(viewport.left());
+                        let right = item.right().min(viewport.right());
+                        if let Some(image) = art.and_then(|a| a.image.as_ref()) {
+                            let strip = Rect::from_min_max(
+                                item.min + vec2(2., 22.),
+                                item.max - vec2(2., 2.),
+                            );
+                            let images = ui.painter_at(strip);
+                            let mut px = strip.left() + ((left - strip.left()) / 92.).floor() * 92.;
+                            while px < right {
+                                let f =
+                                    ((px + 46. - item.left()) / item.width()).clamp(0., 1.) as f64;
+                                let ns = c.start as f64 + f * (c.end - c.start) as f64;
+                                let sample = (ns / c.duration as f64 * 8.) as usize;
+                                let texture =
+                                    art.and_then(|a| a.film.get(sample.min(7))).unwrap_or(image);
+                                images.image(
+                                    texture.id(),
+                                    Rect::from_min_size(pos2(px, strip.top()), vec2(92., 52.)),
+                                    Rect::from_min_max(egui::Pos2::ZERO, pos2(1., 1.)),
+                                    C::from_gray(205),
+                                );
+                                px += 92.;
+                            }
+                        }
+                        inside.text(
+                            pos2(left + 7., top + 38.),
+                            Align2::LEFT_CENTER,
+                            format!("{}   {:.2}s", name(&c.path), (c.end - c.start) as f64 / 1e9),
+                            FontId::proportional(12.),
+                            WHITE,
+                        );
+                        if selected && item.width() > 25. {
+                            if let Some(v) = response.hover_pos()
+                                && item.contains(v)
+                                && ((item.left() - v.x).abs() < 9.
+                                    || (item.right() - v.x).abs() < 9.)
+                            {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                            }
+                            for x in [item.left() + 4., item.right() - 4.] {
+                                inside.rect_filled(
+                                    Rect::from_center_size(
+                                        pos2(x, item.center().y),
+                                        vec2(8., item.height()),
+                                    ),
+                                    4.,
+                                    MINT,
+                                );
+                                inside.vline(
+                                    x,
+                                    item.center().y - 8. ..=item.center().y + 8.,
+                                    Stroke::new(1.4_f32, BG),
+                                );
+                            }
+                        }
+                        if selected {
+                            inside.rect_stroke(
+                                item,
+                                5.,
+                                Stroke::new(2.0_f32, MINT),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        if !c.audio.is_empty() {
+                            let row = Rect::from_min_max(
+                                pos2(item.left(), bottom + 5.),
+                                pos2(item.right(), rect.bottom()),
+                            );
+                            painter.rect_filled(row, 4., C::from_rgb(24, 70, 72));
+                            let audio = ui.painter_at(row);
+                            audio.text(
+                                pos2(left + 6., row.top() + 3.),
+                                Align2::LEFT_TOP,
+                                c.audio[0].as_str(),
+                                FontId::proportional(11.),
+                                MINT,
+                            );
+                            let y = row.center().y + 8.;
+                            audio.hline(
+                                row.x_range(),
+                                y,
+                                Stroke::new(1.0_f32, C::from_rgb(50, 129, 124)),
+                            );
+                            if let Some(art) = art
+                                && !art.peaks.is_empty()
+                            {
+                                for px in (left as i32..right as i32).step_by(2) {
+                                    let f = ((px as f32 - item.left()) / item.width()).clamp(0., 1.)
+                                        as f64;
+                                    let offset = c.start as f64 + f * (c.end - c.start) as f64;
+                                    let bin = (offset / c.duration as f64 * art.peaks.len() as f64)
+                                        as usize;
+                                    let amp = art.peaks[bin.min(art.peaks.len() - 1)].sqrt() * 17.;
+                                    audio.vline(
+                                        px as f32,
+                                        y - amp..=y + amp,
+                                        Stroke::new(1.5_f32, MINT),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if let Some(drag) = self.drag
+                        && let Some(pointer) = response.interact_pointer_pos()
+                        && duration > 0
+                    {
+                        let time = at(pointer.x).min(duration - 1);
+                        let slot = match drag {
+                            Drag::In(i) | Drag::Out(i) | Drag::Move(i) => i,
+                        };
+                        if let Some(c) = p.clips.get(slot) {
+                            let distance = pointer.x - self.anchor;
+                            let shift = (distance as f64 * 1e9 / self.zoom as f64).round() as i64;
+                            let (change, head, label) = match drag {
+                                Drag::In(index) | Drag::Out(index) => {
+                                    let mut a = c.start;
+                                    let mut b = c.end;
+                                    if matches!(drag, Drag::In(_)) {
+                                        a = a.saturating_add_signed(shift).min(b - 1);
+                                    } else {
+                                        b = b.saturating_add_signed(shift).clamp(a + 1, c.duration);
+                                    }
+                                    let from: u64 =
+                                        p.clips[..index].iter().map(|v| v.end - v.start).sum();
+                                    let ns = if matches!(drag, Drag::In(_)) {
+                                        from.saturating_add_signed(shift)
+                                    } else {
+                                        from + (b - a)
+                                    };
+                                    (
+                                        Command::Trim {
+                                            index,
+                                            start: a,
+                                            end: b,
+                                        },
+                                        ns,
+                                        format!("{:.3}s", (b - a) as f64 / 1e9),
+                                    )
+                                }
+                                Drag::Move(index) => {
+                                    let to = p.locate(time).map_or(index, |(i, _)| i);
+                                    let ns = p.clips[..to].iter().map(|v| v.end - v.start).sum();
+                                    (
+                                        Command::Move { index, to },
+                                        ns,
+                                        format!("{} → {}", index + 1, to + 1),
+                                    )
+                                }
+                            };
+                            painter.vline(x(head), rect.y_range(), Stroke::new(2.0_f32, MINT));
+                            painter.text(
+                                pos2(pointer.x, top + 6.),
+                                Align2::CENTER_TOP,
+                                label,
+                                FontId::monospace(13.),
+                                MINT,
+                            );
+                            if response.drag_stopped()
+                                && !matches!(change,Command::Move{index,to} if index==to)
+                            {
+                                action = Some(change);
+                            }
+                        }
+                    }
+                    if !ui.input(|i| i.pointer.primary_down()) {
+                        self.drag = None;
+                    }
+                    if let Some(ns) = seek {
+                        m.seek(ns);
+                        if let Some((i, _)) = p.locate(ns) {
+                            *selected = i;
+                        }
+                    }
+                    let head = x(m.position);
+                    if m.running() && (head > viewport.right() - 4. || head < viewport.left()) {
+                        ui.scroll_to_rect(
+                            Rect::from_center_size(pos2(head, top + 35.), vec2(3., 3.)),
+                            Some(egui::Align::Center),
+                        );
+                    }
+                    painter.vline(head, rect.y_range(), Stroke::new(1.5_f32, WHITE));
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            pos2(head - 6., top),
+                            pos2(head + 6., top),
+                            pos2(head + 6., top + 10.),
+                            pos2(head, top + 16.),
+                            pos2(head - 6., top + 10.),
+                        ],
+                        WHITE,
+                        Stroke::NONE,
+                    ));
+                });
         });
-    });
+        action
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
+    #[test]
+    fn seek_and_drag_trim() {
+        let ctx = egui::Context::default();
+        let mut lane = Timeline::default();
+        let mut selected = 0;
+        let mut monitor = Monitor::default();
+        let bin = Bin::default();
+        let mut project = Project::default();
+        project.clips.push(opencuts_core::Clip {
+            path: std::env::current_exe().unwrap(),
+            start: 0,
+            end: 4_000_000_000,
+            duration: 4_000_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            adjust: Default::default(),
+        });
+        let mut action = None;
+        let mut paint = |events| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 240.))),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if let Some(edit) = lane.draw(ui, &project, &mut selected, &mut monitor, &bin) {
+                        action = Some(edit);
+                    }
+                });
+            });
+            let clip = out
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(r) if r.fill == C::from_rgb(24, 107, 109) => Some(r.rect),
+                    _ => None,
+                })
+                .expect("Missing clip body");
+            (clip, monitor.position)
+        };
+        let (rect, _) = paint(vec![]);
+        let click = |pos, pressed| {
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        };
+        paint(click(rect.center(), true));
+        let (_, time) = paint(click(rect.center(), false));
+        assert!(time.abs_diff(2_000_000_000) < 10_000_000);
+        let edge = rect.right_center() - vec2(3., 0.);
+        let trim = edge - vec2(rect.width() / 4., 0.);
+        paint(click(edge, true));
+        paint(vec![Event::PointerMoved(trim)]);
+        paint(click(trim, false));
+        let Some(Command::Trim { index, start, end }) = action else {
+            panic!("Missing trim")
+        };
+        assert_eq!((index, start), (0, 0));
+        assert!(end.abs_diff(3_000_000_000) < 10_000_000, "{end}");
+    }
 }

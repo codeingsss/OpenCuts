@@ -1,0 +1,579 @@
+use crate::{Editor, Event, bin::name, skin::*};
+use anyhow::ensure;
+use eframe::egui::{self, Align, Button, Layout, RichText, vec2};
+use opencuts_core::Command;
+use opencuts_media::Tools;
+use opencuts_project::save;
+use rfd::FileDialog;
+use std::path::PathBuf;
+
+impl Editor {
+    fn import(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
+        if files.is_empty() {
+            return;
+        }
+        let mut p = self.project.clone();
+        self.task(ctx, move || {
+            let tools = Tools::discover()?;
+            for file in files {
+                p = p.apply(Command::Append(tools.probe(&file)?))?;
+            }
+            Ok(Event::Edited(p))
+        });
+    }
+    fn pick(&mut self, ctx: &egui::Context) {
+        if let Some(files) = FileDialog::new().pick_files() {
+            self.import(ctx, files);
+        }
+    }
+    fn history(&mut self, forward: bool) {
+        let (from, to) = if forward {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        if let Some(p) = from.pop() {
+            self.monitor
+                .reset(self.monitor.position.min(p.duration().saturating_sub(1)));
+            to.push(std::mem::replace(&mut self.project, p));
+            self.dirty = true;
+            self.media.sync(&self.project);
+        }
+    }
+    fn top(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        ui.horizontal_centered(|ui| {
+            logo(ui);
+            ui.label(RichText::new("OpenCuts").size(18.).strong());
+            ui.add_space(6.);
+            if ui.button("열기").clicked()
+                && (!self.dirty
+                    || rfd::MessageDialog::new()
+                        .set_title("저장하지 않은 편집을 버릴까요?")
+                        .set_buttons(rfd::MessageButtons::YesNo)
+                        .show()
+                        == rfd::MessageDialogResult::Yes)
+                && let Some(path) = FileDialog::new()
+                    .add_filter("OpenCuts", &["ocproject"])
+                    .pick_file()
+            {
+                self.launch_project(&ctx, path);
+            }
+            if ui.button("다른 이름으로 저장").clicked()
+                && let Some(path) = FileDialog::new()
+                    .set_file_name("edit.ocproject")
+                    .save_file()
+            {
+                let p = self.project.clone();
+                self.task(&ctx, move || {
+                    save(&p, &path)?;
+                    Ok(Event::Saved(format!("저장 완료  {}", path.display())))
+                });
+            }
+            ui.separator();
+            if symbol(ui, "undo", "실행 취소   Ctrl+Z", !self.undo.is_empty()) {
+                self.history(false);
+            }
+            if symbol(ui, "redo", "다시 실행   Ctrl+Y", !self.redo.is_empty()) {
+                self.history(true);
+            }
+            let title = self.title.as_deref().unwrap_or("새 프로젝트");
+            let center = ui.max_rect().center();
+            if ui.available_width() > 570. {
+                let text = if self.dirty {
+                    format!("{title}  •")
+                } else {
+                    title.to_string()
+                };
+                let r = egui::Rect::from_center_size(center, vec2(220., 26.));
+                ui.painter_at(r).text(
+                    center,
+                    egui::Align2::CENTER_CENTER,
+                    text,
+                    egui::FontId::proportional(14.),
+                    WHITE,
+                );
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        !self.project.clips.is_empty(),
+                        primary("  내보내기  ↑  ").min_size(vec2(109., 32.)),
+                    )
+                    .clicked()
+                {
+                    self.output.open = true;
+                }
+                ui.menu_button("작업 공간", |ui| {
+                    if ui.selectable_label(!self.hide_bin, "미디어 패널").clicked() {
+                        self.hide_bin = !self.hide_bin;
+                    }
+                    if ui
+                        .selectable_label(!self.hide_inspector, "속성 패널")
+                        .clicked()
+                    {
+                        self.hide_inspector = !self.hide_inspector;
+                    }
+                    if ui
+                        .selectable_label(self.focus_mode, "미리보기 집중 모드   F")
+                        .clicked()
+                    {
+                        self.focus_mode = !self.focus_mode;
+                        ui.close_menu();
+                    }
+                });
+                if self.renders.busy() {
+                    ui.spinner();
+                }
+            });
+        });
+    }
+    fn inspector(&mut self, ui: &mut egui::Ui) {
+        title(ui, "속성");
+        ui.separator();
+        let i = self.selected;
+        let Some(c) = self.project.clips.get(i).cloned() else {
+            muted(ui, "프로젝트");
+            ui.heading("새 프로젝트");
+            muted(ui, "클립을 선택하면 편집할 수 있습니다.");
+            ui.add_space(8.);
+            for (key, value) in [
+                ("화면 비율", "16 : 9"),
+                ("모니터", "640 × 360"),
+                ("시간 기준", "30 fps"),
+            ] {
+                ui.horizontal(|ui| {
+                    muted(ui, key);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(value);
+                    });
+                });
+            }
+            return;
+        };
+        let ctx = ui.ctx().clone();
+        ui.add(egui::Label::new(RichText::new(name(&c.path)).strong().size(14.)).truncate())
+            .on_hover_text(c.path.display().to_string());
+        muted(
+            ui,
+            format!(
+                "{}   /   {:.3} s",
+                c.codec.to_uppercase(),
+                c.duration as f64 / 1e9
+            ),
+        );
+        ui.add_space(5.);
+        ui.horizontal(|ui| {
+            for (index, tab) in ["영상", "오디오", "구간", "원본"].iter().enumerate() {
+                ui.selectable_value(&mut self.tab, index, *tab);
+            }
+        });
+        ui.separator();
+        match self.tab {
+            0 => {
+                let mut value = c.adjust;
+                ui.horizontal(|ui| {
+                    ui.strong("변형");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("초기화").clicked() {
+                            value = opencuts_core::Adjust {
+                                gain_db: value.gain_db,
+                                mute: value.mute,
+                                ..Default::default()
+                            };
+                        }
+                    });
+                });
+                ui.add_space(6.);
+                muted(ui, "크기");
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().slider_width = (ui.available_width() - 76.).max(64.);
+                    ui.add(
+                        egui::Slider::new(&mut value.scale, 1..=400)
+                            .logarithmic(true)
+                            .suffix("%"),
+                    );
+                });
+                ui.add_space(4.);
+                muted(ui, "위치");
+                ui.horizontal(|ui| {
+                    for (axis, v) in [("X  ", &mut value.x), ("Y  ", &mut value.y)] {
+                        ui.add_sized(
+                            [(ui.available_width() / 2.).max(72.), 28.],
+                            egui::DragValue::new(v)
+                                .range(-100..=100)
+                                .prefix(axis)
+                                .suffix("%"),
+                        );
+                    }
+                });
+                ui.horizontal(|ui| {
+                    muted(ui, "회전");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_sized(
+                            [108., 28.],
+                            egui::DragValue::new(&mut value.rotation)
+                                .range(-360..=360)
+                                .suffix("°"),
+                        );
+                    });
+                });
+                ui.checkbox(&mut value.flip, "좌우 반전");
+                ui.separator();
+                muted(ui, "클립 길이");
+                ui.colored_label(
+                    MINT,
+                    RichText::new(clock(c.end - c.start)).monospace().size(16.),
+                );
+                if value != c.adjust {
+                    self.adjust(&ctx, i, value);
+                }
+            }
+            2 => {
+                let mut a = c.start as f64 / 1e9;
+                let mut b = c.end as f64 / 1e9;
+                let mut changed = false;
+                for (label, v) in [("시작", &mut a), ("종료", &mut b)] {
+                    ui.horizontal(|ui| {
+                        muted(ui, label);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add_sized(
+                                    [120., 29.],
+                                    egui::DragValue::new(v)
+                                        .speed(0.01)
+                                        .suffix(" s")
+                                        .max_decimals(6),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                    });
+                }
+                ui.horizontal(|ui| {
+                    if changed {
+                        self.edit(Command::Trim {
+                            index: i,
+                            start: (a * 1e9).round() as u64,
+                            end: (b * 1e9).round() as u64,
+                        });
+                    }
+                    muted(ui, "길이");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.colored_label(MINT, RichText::new(clock(c.end - c.start)).monospace());
+                    });
+                });
+                ui.separator();
+                let w = (ui.available_width() - 7.) / 2.;
+                ui.horizontal(|ui| {
+                    for (label, to) in [
+                        ("왼쪽 이동", i.checked_sub(1)),
+                        (
+                            "오른쪽 이동",
+                            Some(i + 1).filter(|v| *v < self.project.clips.len()),
+                        ),
+                    ] {
+                        if ui
+                            .add_enabled(to.is_some(), Button::new(label).min_size(vec2(w, 30.)))
+                            .clicked()
+                            && let Some(to) = to
+                        {
+                            self.edit(Command::Move { index: i, to });
+                            self.monitor.reset(
+                                self.project
+                                    .clips
+                                    .iter()
+                                    .take(to)
+                                    .map(|c| c.end - c.start)
+                                    .sum(),
+                            );
+                        }
+                    }
+                });
+                if ui
+                    .add_sized(
+                        [ui.available_width(), 30.],
+                        Button::new("재생 헤드에서 분할"),
+                    )
+                    .clicked()
+                {
+                    self.split();
+                }
+            }
+            1 => {
+                if !c.audio.is_empty() {
+                    let mut value = c.adjust;
+                    muted(ui, "클립 볼륨");
+                    ui.add(egui::Slider::new(&mut value.gain_db, -90..=24).suffix(" dB"));
+                    ui.checkbox(&mut value.mute, "이 클립 음소거");
+                    if value != c.adjust {
+                        self.adjust(&ctx, i, value);
+                    }
+                    ui.separator();
+                }
+                if c.audio.is_empty() {
+                    muted(ui, "오디오 스트림 없음");
+                } else {
+                    muted(ui, "미리 듣기");
+                    let old = self.monitor.track;
+                    ui.radio_value(&mut self.monitor.track, None, "음소거");
+                    for (i, track) in c.audio.iter().enumerate() {
+                        ui.radio_value(
+                            &mut self.monitor.track,
+                            Some(i),
+                            format!("{}   {track}", i + 1),
+                        );
+                    }
+                    if old != self.monitor.track {
+                        self.monitor.seek(self.monitor.position);
+                    }
+                }
+            }
+            _ => {
+                ui.label(c.path.to_string_lossy());
+                if ui.button("원본 파일 다시 연결").clicked()
+                    && let Some(path) = FileDialog::new().pick_file()
+                {
+                    let p = self.project.clone();
+                    self.task(&ctx, move || {
+                        let source = Tools::discover()?.probe(&path)?;
+                        Ok(Event::Edited(
+                            p.apply(Command::Relink { index: i, source })?,
+                        ))
+                    });
+                }
+                if ui.button("외부 플레이어로 재생").clicked() {
+                    self.task(&ctx, move || {
+                        ensure!(
+                            Tools::discover()?.play(&c)?.wait()?.success(),
+                            "Playback failed"
+                        );
+                        Ok(Event::Info("재생 종료".into()))
+                    });
+                }
+            }
+        }
+    }
+    fn split(&mut self) {
+        if let Some((index, at)) = self.project.locate(self.monitor.position)
+            && at > self.project.clips[index].start
+        {
+            self.edit(Command::Split { index, at });
+        }
+    }
+    fn transport(&mut self, ui: &mut egui::Ui) {
+        let enabled = !self.project.clips.is_empty();
+        let keys = !ui.ctx().wants_keyboard_input() && ui.is_enabled() && !self.output.open;
+        if keys && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Z)) {
+            self.history(false);
+        }
+        if keys && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Y)) {
+            self.history(true);
+        }
+        ui.horizontal(|ui| {
+            title(ui, "타임라인");
+            ui.separator();
+            let cut = self
+                .project
+                .locate(self.monitor.position)
+                .is_some_and(|(i, t)| t > self.project.clips[i].start);
+            if symbol(ui, "cut", "분할   Ctrl+B", cut)
+                || keys && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::B))
+            {
+                self.split();
+            }
+            let i = self.selected;
+            if symbol(ui, "copy", "복제   Ctrl+D", enabled)
+                || enabled
+                    && keys
+                    && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::D))
+            {
+                self.edit(Command::Duplicate(i));
+                self.monitor.reset(
+                    self.project
+                        .clips
+                        .iter()
+                        .take(i + 1)
+                        .map(|c| c.end - c.start)
+                        .sum(),
+                );
+            }
+            if symbol(ui, "trash", "삭제   Delete", enabled)
+                || enabled && keys && ui.input(|i| i.key_pressed(egui::Key::Delete))
+            {
+                self.edit(Command::Remove(i));
+            }
+            ui.separator();
+            muted(ui, format!("클립 {}개", self.project.clips.len()));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.lane.controls(ui);
+            });
+        });
+        ui.separator();
+        if let Some(cmd) = self.lane.draw(
+            ui,
+            &self.project,
+            &mut self.selected,
+            &mut self.monitor,
+            &self.media,
+        ) {
+            let to = if let Command::Move { to, .. } = &cmd {
+                Some(*to)
+            } else {
+                None
+            };
+            self.edit(cmd);
+            if let Some(to) = to {
+                self.monitor.reset(
+                    self.project
+                        .clips
+                        .iter()
+                        .take(to)
+                        .map(|v| v.end - v.start)
+                        .sum(),
+                );
+            }
+        }
+    }
+    pub fn workspace(&mut self, ctx: &egui::Context) {
+        self.media.update(ctx);
+        let busy = self.pending.is_some() || self.output.open;
+        if !busy && !ctx.wants_keyboard_input() {
+            if ctx.input(|i| i.key_pressed(egui::Key::F)) {
+                self.focus_mode = !self.focus_mode;
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.focus_mode = false;
+            }
+        }
+        if !busy {
+            let files = ctx.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|f| f.path.clone())
+                    .collect::<Vec<_>>()
+            });
+            if !files.is_empty() {
+                self.import(ctx, files);
+            }
+        }
+        egui::TopBottomPanel::top("menu")
+            .exact_height(52.)
+            .frame(
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(15, 0))
+                    .fill(PANEL),
+            )
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(!busy, |ui| self.top(ui));
+            });
+        egui::TopBottomPanel::bottom("status")
+            .exact_height(29.)
+            .frame(
+                egui::Frame::new()
+                    .fill(BG)
+                    .inner_margin(egui::Margin::symmetric(14, 0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    if busy {
+                        ui.spinner();
+                    }
+                    if (self.renders.busy() || !self.renders.results_empty())
+                        && ui.button("렌더 대기열").clicked()
+                    {
+                        self.jobs_open = !self.jobs_open;
+                    }
+                    let status = match self.status.as_str() {
+                        "Working..." => "작업 중",
+                        "Codec tools ready" => "코덱 준비됨",
+                        other => other,
+                    };
+                    ui.add(
+                        egui::Label::new(RichText::new(status).size(12.).color(MUTED)).truncate(),
+                    )
+                    .on_hover_text(&self.status);
+                });
+            });
+        if self.jobs_open {
+            egui::Window::new("렌더 대기열")
+                .open(&mut self.jobs_open)
+                .default_width(500.)
+                .vscroll(true)
+                .show(ctx, |ui| self.renders.draw(ui));
+        }
+        if self.focus_mode {
+            egui::CentralPanel::default()
+                .frame(card().outer_margin(6))
+                .show(ctx, |ui| {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        self.monitor.show(ui, &self.project, &mut self.selected)
+                    });
+                });
+            return;
+        }
+        egui::TopBottomPanel::bottom("sequence")
+            .resizable(true)
+            .default_height(246.)
+            .height_range(206. ..=(ctx.screen_rect().height() * 0.5).max(220.))
+            .frame(card().outer_margin(egui::Margin::symmetric(7, 4)))
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(!busy, |ui| self.transport(ui));
+            });
+        let narrow = ctx.screen_rect().width() < 1160.;
+        if !self.hide_bin {
+            egui::SidePanel::left("media")
+                .resizable(true)
+                .default_width(if narrow { 250. } else { 318. })
+                .width_range(215. ..=460.)
+                .frame(card().outer_margin(egui::Margin::symmetric(6, 3)))
+                .show(ctx, |ui| {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        ui.horizontal(|ui| {
+                            title(ui, "미디어");
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.add(primary("＋ 가져오기")).clicked() {
+                                    self.pick(ctx);
+                                }
+                            });
+                        });
+                        ui.separator();
+                        if let Some(clip) = self.media.draw(ui, &self.project, self.selected) {
+                            self.edit(Command::Append(clip));
+                        }
+                    });
+                });
+        }
+        if ui_take_import(ctx) && !busy {
+            self.pick(ctx);
+        }
+        if !self.hide_inspector {
+            egui::SidePanel::right("details")
+                .resizable(true)
+                .default_width(if narrow { 240. } else { 280. })
+                .width_range(212. ..=400.)
+                .frame(card().outer_margin(egui::Margin::symmetric(6, 3)))
+                .show(ctx, |ui| {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        egui::ScrollArea::vertical().show(ui, |ui| self.inspector(ui));
+                    });
+                });
+        }
+        egui::CentralPanel::default()
+            .frame(card().outer_margin(egui::Margin::symmetric(0, 3)))
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    self.monitor.show(ui, &self.project, &mut self.selected)
+                });
+            });
+    }
+}
+fn ui_take_import(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| {
+        d.remove_temp::<bool>("import_media".into())
+            .unwrap_or(false)
+    })
+}
