@@ -18,6 +18,7 @@ pub struct Home {
     name: String,
     location: String,
     creating: bool,
+    library_only: bool,
     filter: String,
 }
 fn config() -> PathBuf {
@@ -99,6 +100,38 @@ fn create(path: PathBuf) -> Result<Event> {
     opened(path)
 }
 impl Editor {
+    pub(crate) fn new_form(&mut self) {
+        self.home.creating = true;
+        self.status.clear();
+        if self.home.name.is_empty() {
+            let mut num = 1;
+            loop {
+                let name = format!("새 프로젝트 {num}");
+                if !self
+                    .home
+                    .recent
+                    .iter()
+                    .any(|p| p.file_stem().is_some_and(|s| s == name.as_str()))
+                {
+                    self.home.name = name;
+                    break;
+                }
+                num += 1;
+            }
+        }
+        if self.home.location.is_empty() {
+            self.home.location = std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(|v| {
+                    PathBuf::from(v)
+                        .join("Videos/OpenCuts")
+                        .display()
+                        .to_string()
+                })
+                .unwrap_or_default();
+        }
+    }
+
     pub fn save_current(&mut self, ctx: &egui::Context) {
         if let Some((path, bytes)) = self.home.current.clone() {
             let p = self.project.clone();
@@ -127,18 +160,75 @@ impl Editor {
                     muted(ui, "프로젝트");
                 });
             });
+        egui::SidePanel::left("project_navigation")
+            .exact_width(204.)
+            .frame(egui::Frame::new().fill(PANEL).inner_margin(16))
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    ui.add_space(18.);
+                    muted(ui, "작업 공간");
+                    ui.add_space(4.);
+                    for (label, library) in [("홈", false), ("프로젝트 목록", true)] {
+                        if ui
+                            .add(
+                                egui::Button::new(egui::RichText::new(label).color(
+                                    if self.home.library_only == library && !self.home.creating {
+                                        MINT
+                                    } else {
+                                        WHITE
+                                    },
+                                ))
+                                .fill(
+                                    if self.home.library_only == library && !self.home.creating {
+                                        LIFT
+                                    } else {
+                                        PANEL
+                                    },
+                                )
+                                .min_size(vec2(ui.available_width(), 38.)),
+                            )
+                            .clicked()
+                        {
+                            self.home.library_only = library;
+                            self.home.creating = false;
+                            self.status.clear();
+                        }
+                    }
+                    ui.add_space(14.);
+                    ui.separator();
+                    if ui
+                        .add_sized(
+                            [ui.available_width(), 38.],
+                            egui::Button::new("프로젝트 열기"),
+                        )
+                        .clicked()
+                    {
+                        chosen = FileDialog::new()
+                            .add_filter("OpenCuts", &["ocproject"])
+                            .pick_file();
+                    }
+                    if self.home.library_only
+                        && !self.home.creating
+                        && ui
+                            .add(
+                                primary("＋ 새 프로젝트").min_size(vec2(ui.available_width(), 38.)),
+                            )
+                            .clicked()
+                    {
+                        self.new_form();
+                    }
+                });
+            });
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG).inner_margin(24))
             .show(ctx, |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
-                    let w = ui.available_width().min(890.);
+                    let w = ui.available_width().min(1200.);
                     ui.horizontal_top(|ui| {
                         ui.add_space(((ui.available_width() - w) / 2.).max(0.));
                         ui.vertical(|ui| {
                             ui.set_width(w);
-                            ui.add_space((ui.available_height() * 0.09).min(68.));
-                            ui.label(RichText::new("프로젝트").strong().size(29.));
-                            ui.add_space(14.);
+                            ui.add_space(12.);
                             if self.home.creating {
                                 card().inner_margin(22).show(ui, |ui| {
                                     ui.set_width(w - 44.);
@@ -185,51 +275,44 @@ impl Editor {
                                         }
                                     });
                                 });
-                            } else {
-                                ui.horizontal(|ui| {
-                                    let size = vec2((w - 9.) * 0.5, 74.);
-                                    if ui.add_sized(size, primary("＋     새 프로젝트")).clicked()
-                                    {
-                                        self.home.creating = true;
-                                        self.status.clear();
-                                        if self.home.name.is_empty() {
-                                            let mut num = 1;
-                                            loop {
-                                                let name = format!("새 프로젝트 {num}");
-                                                if !self.home.recent.iter().any(|p| {
-                                                    p.file_stem()
-                                                        .is_some_and(|s| s == name.as_str())
-                                                }) {
-                                                    self.home.name = name;
-                                                    break;
-                                                }
-                                                num += 1;
-                                            }
-                                        }
-                                        if self.home.location.is_empty() {
-                                            self.home.location = std::env::var_os("USERPROFILE")
-                                                .or_else(|| std::env::var_os("HOME"))
-                                                .map(|v| {
-                                                    PathBuf::from(v)
-                                                        .join("Videos/OpenCuts")
-                                                        .display()
-                                                        .to_string()
-                                                })
-                                                .unwrap_or_default();
-                                        }
-                                    }
-                                    if ui
-                                        .add_sized(
-                                            size,
-                                            egui::Button::new("프로젝트 열기").corner_radius(7.),
-                                        )
-                                        .clicked()
-                                    {
-                                        chosen = FileDialog::new()
-                                            .add_filter("OpenCuts", &["ocproject"])
-                                            .pick_file();
-                                    }
-                                });
+                            } else if !self.home.library_only {
+                                let (box_rect, res) =
+                                    ui.allocate_exact_size(vec2(w, 145.), egui::Sense::click());
+                                let pen = ui.painter_at(box_rect);
+                                pen.rect_filled(
+                                    box_rect,
+                                    13.,
+                                    if res.hovered() {
+                                        egui::Color32::from_rgb(110, 242, 216)
+                                    } else {
+                                        MINT
+                                    },
+                                );
+                                let mid = box_rect.center();
+                                for i in 0..14 {
+                                    let start = egui::pos2(
+                                        box_rect.right() - 290. + i as f32 * 22.,
+                                        box_rect.bottom(),
+                                    );
+                                    let color = egui::Color32::from_black_alpha(8 + i * 2);
+                                    pen.line_segment(
+                                        [start, start + vec2(124., -145.)],
+                                        egui::Stroke::new(9.0_f32, color),
+                                    );
+                                }
+                                pen.text(
+                                    mid,
+                                    egui::Align2::CENTER_CENTER,
+                                    "＋   새 프로젝트",
+                                    egui::FontId::proportional(23.),
+                                    BG,
+                                );
+                                if res
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    self.new_form();
+                                }
                             }
                             ui.add_space(8.);
                             if busy {
@@ -237,7 +320,8 @@ impl Editor {
                                     ui.spinner();
                                     muted(ui, "준비 중");
                                 });
-                            } else if !self.status.is_empty() {
+                            } else if !self.status.is_empty() && self.status != "Codec tools ready"
+                            {
                                 ui.colored_label(egui::Color32::LIGHT_RED, &self.status);
                             }
                             ui.add_space(18.);
@@ -255,54 +339,102 @@ impl Editor {
                             });
                             ui.separator();
                             if self.home.recent.is_empty() {
-                                muted(ui, "프로젝트를 만들거나 열면 여기에 표시됩니다.");
+                                ui.add_space(30.);
+                                ui.vertical_centered(|ui| {
+                                    muted(ui, "아직 프로젝트가 없습니다.");
+                                    if ui.button("기존 파일 열기").clicked() {
+                                        chosen = FileDialog::new()
+                                            .add_filter("OpenCuts", &["ocproject"])
+                                            .pick_file();
+                                    }
+                                });
                             }
                             let query = self.home.filter.to_lowercase();
+                            let cols = (w / 224.).floor().max(1.) as usize;
+                            let width = (w - (cols - 1) as f32 * 12. - 12.) / cols as f32;
                             egui::ScrollArea::vertical().show(ui, |ui| {
-                                for path in &self.home.recent {
-                                    let name =
-                                        path.file_stem().unwrap_or_default().to_string_lossy();
-                                    if !name.to_lowercase().contains(&query) {
-                                        continue;
+                                ui.spacing_mut().item_spacing = vec2(12., 12.);
+                                ui.horizontal_wrapped(|ui| {
+                                    for path in &self.home.recent {
+                                        let label =
+                                            path.file_stem().unwrap_or_default().to_string_lossy();
+                                        if !label.to_lowercase().contains(&query) {
+                                            continue;
+                                        }
+                                        let (r, response) = ui.allocate_exact_size(
+                                            vec2(width, width * 0.53 + 56.),
+                                            egui::Sense::click(),
+                                        );
+                                        let paint = ui.painter_at(r);
+                                        paint.rect_filled(
+                                            r,
+                                            8.,
+                                            if response.hovered() { LIFT } else { PANEL },
+                                        );
+                                        let cover = egui::Rect::from_min_size(
+                                            r.min,
+                                            vec2(width, width * 0.53),
+                                        );
+                                        let hash = label
+                                            .bytes()
+                                            .fold(0_usize, |a, v| a.wrapping_mul(31) + v as usize);
+                                        let palette = [
+                                            (24, 88, 90),
+                                            (51, 67, 115),
+                                            (88, 53, 97),
+                                            (39, 96, 124),
+                                        ];
+                                        let (red, green, blue) = palette[hash % 4];
+                                        paint.rect_filled(
+                                            cover,
+                                            8.,
+                                            egui::Color32::from_rgb(red, green, blue),
+                                        );
+                                        let art = ui.painter_at(cover);
+                                        for i in 0..4 {
+                                            art.line_segment(
+                                                [
+                                                    cover.left_bottom()
+                                                        + vec2(width * 0.35 + i as f32 * 24., 10.),
+                                                    cover.right_top()
+                                                        + vec2(i as f32 * 24. - 24., -10.),
+                                                ],
+                                                egui::Stroke::new(
+                                                    12.0_f32,
+                                                    egui::Color32::from_white_alpha(21),
+                                                ),
+                                            );
+                                        }
+                                        art.text(
+                                            cover.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            label.chars().take(2).collect::<String>(),
+                                            egui::FontId::proportional(26.),
+                                            WHITE,
+                                        );
+                                        paint.text(
+                                            cover.left_bottom() + vec2(12., 9.),
+                                            egui::Align2::LEFT_TOP,
+                                            label,
+                                            egui::FontId::proportional(15.),
+                                            WHITE,
+                                        );
+                                        paint.text(
+                                            cover.left_bottom() + vec2(12., 30.),
+                                            egui::Align2::LEFT_TOP,
+                                            "OpenCuts   ·   로컬",
+                                            egui::FontId::proportional(12.),
+                                            MUTED,
+                                        );
+                                        if response
+                                            .on_hover_text(path.display().to_string())
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            chosen = Some(path.clone());
+                                        }
                                     }
-                                    let (r, res) = ui.allocate_exact_size(
-                                        vec2(ui.available_width(), 65.),
-                                        egui::Sense::click(),
-                                    );
-                                    let paint = ui.painter_at(r);
-                                    paint.rect_filled(
-                                        r,
-                                        7.,
-                                        if res.hovered() { LIFT } else { PANEL },
-                                    );
-                                    paint.text(
-                                        r.left_center() + vec2(17., 0.),
-                                        egui::Align2::LEFT_CENTER,
-                                        "OC",
-                                        egui::FontId::monospace(17.),
-                                        MINT,
-                                    );
-                                    paint.text(
-                                        r.min + vec2(65., 10.),
-                                        egui::Align2::LEFT_TOP,
-                                        name,
-                                        egui::FontId::proportional(16.),
-                                        WHITE,
-                                    );
-                                    paint.text(
-                                        r.min + vec2(65., 36.),
-                                        egui::Align2::LEFT_TOP,
-                                        path.display().to_string(),
-                                        egui::FontId::proportional(12.),
-                                        MUTED,
-                                    );
-                                    if res
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .clicked()
-                                    {
-                                        chosen = Some(path.clone());
-                                    }
-                                }
+                                });
                             });
                         });
                     });

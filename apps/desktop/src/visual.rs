@@ -1,0 +1,62 @@
+//! Opt-in framebuffer regression capture. Only the app viewport is captured.
+use crate::Editor;
+use eframe::egui;
+use std::{io::Write, path::PathBuf, time::Duration};
+
+#[derive(Default)]
+pub struct Capture {
+    frames: u8,
+    requested: bool,
+}
+impl Editor {
+    pub fn visual_check(&mut self, ctx: &egui::Context) {
+        let Some(path) = std::env::var_os("OPENCUTS_TEST_FRAME").map(PathBuf::from) else {
+            return;
+        };
+        if let Some(image) = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        }) {
+            let mut out = format!("P6\n{} {}\n255\n", image.width(), image.height()).into_bytes();
+            for px in &image.pixels {
+                out.extend_from_slice(&px.to_array()[..3]);
+            }
+            let saved = std::fs::File::create_new(path).and_then(|mut f| f.write_all(&out));
+            if let Err(e) = saved {
+                eprintln!("Frame capture: {e}");
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if self.pending.is_some() || self.startup.is_some() {
+            return;
+        }
+        let view = std::env::var("OPENCUTS_TEST_VIEW").unwrap_or_default();
+        if self.capture.frames == 0 {
+            match view.as_str() {
+                "create" => self.new_form(),
+                "export" => self.output.open = true,
+                "audio" => self.tab = 1,
+                _ => {}
+            }
+        }
+        if !self.home.active
+            || self.project.clips.is_empty()
+            || self.monitor.snapshot().is_some()
+                && self
+                    .media
+                    .art
+                    .values()
+                    .all(|art| art.film.len() == 8 || !art.error.is_empty())
+        {
+            self.capture.frames = self.capture.frames.saturating_add(1);
+        }
+        if self.capture.frames >= 6 && !self.capture.requested {
+            self.capture.requested = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+        }
+        ctx.request_repaint_after(Duration::from_millis(40));
+    }
+}

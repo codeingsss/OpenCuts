@@ -94,13 +94,6 @@ impl Editor {
                     crate::home::opened(path)
                 });
             }
-            ui.separator();
-            if symbol(ui, "undo", "실행 취소   Ctrl+Z", !self.undo.is_empty()) {
-                self.history(false);
-            }
-            if symbol(ui, "redo", "다시 실행   Ctrl+Y", !self.redo.is_empty()) {
-                self.history(true);
-            }
             let title = self.title.as_deref().unwrap_or("새 프로젝트");
             let center = ui.max_rect().center();
             if ui.available_width() > 570. {
@@ -398,6 +391,12 @@ impl Editor {
         }
         ui.horizontal(|ui| {
             title(ui, "타임라인");
+            if symbol(ui, "undo", "실행 취소", !self.undo.is_empty()) {
+                self.history(false);
+            }
+            if symbol(ui, "redo", "다시 실행", !self.redo.is_empty()) {
+                self.history(true);
+            }
             ui.separator();
             let cut = self
                 .project
@@ -539,20 +538,23 @@ impl Editor {
                 });
             return;
         }
-        egui::TopBottomPanel::bottom("sequence")
+        egui::TopBottomPanel::bottom("workspace_tracks")
             .resizable(true)
-            .default_height(246.)
-            .height_range(206. ..=(ctx.screen_rect().height() * 0.5).max(220.))
+            .default_height((ctx.screen_rect().height() * 0.45).clamp(340., 510.))
+            .height_range(
+                (ctx.screen_rect().height() * 0.415).max(340.)
+                    ..=(ctx.screen_rect().height() * 0.55).max(360.),
+            )
             .frame(card().outer_margin(egui::Margin::symmetric(7, 4)))
             .show(ctx, |ui| {
                 ui.add_enabled_ui(!busy, |ui| self.transport(ui));
             });
-        let narrow = ctx.screen_rect().width() < 1160.;
+
         if !self.hide_bin {
-            egui::SidePanel::left("media")
+            egui::SidePanel::left("workspace_bin")
                 .resizable(true)
-                .default_width(if narrow { 250. } else { 318. })
-                .width_range(215. ..=460.)
+                .default_width((ctx.screen_rect().width() * 0.32).clamp(270., 500.))
+                .width_range(250. ..=500.)
                 .frame(card().outer_margin(egui::Margin::symmetric(6, 3)))
                 .show(ctx, |ui| {
                     ui.add_enabled_ui(!busy, |ui| {
@@ -575,10 +577,10 @@ impl Editor {
             self.pick(ctx);
         }
         if !self.hide_inspector {
-            egui::SidePanel::right("details")
+            egui::SidePanel::right("workspace_inspector")
                 .resizable(true)
-                .default_width(if narrow { 240. } else { 280. })
-                .width_range(212. ..=400.)
+                .default_width((ctx.screen_rect().width() * 0.29).clamp(260., 460.))
+                .width_range(245. ..=460.)
                 .frame(card().outer_margin(egui::Margin::symmetric(6, 3)))
                 .show(ctx, |ui| {
                     ui.add_enabled_ui(!busy, |ui| {

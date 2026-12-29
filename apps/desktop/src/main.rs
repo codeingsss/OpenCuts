@@ -6,6 +6,8 @@ mod output;
 mod queue;
 mod skin;
 mod timeline;
+#[cfg(feature = "ui-check")]
+mod visual;
 mod workspace;
 use anyhow::Result;
 use eframe::egui;
@@ -24,6 +26,8 @@ enum Event {
 }
 #[derive(Default)]
 struct Editor {
+    #[cfg(feature = "ui-check")]
+    capture: visual::Capture,
     project: Project,
     home: home::Home,
     selected: usize,
@@ -168,6 +172,8 @@ impl eframe::App for Editor {
         {
             self.launch_project(ctx, path);
         }
+        #[cfg(feature = "ui-check")]
+        self.visual_check(ctx);
         if !self.home.active {
             self.home_screen(ctx);
             return;
