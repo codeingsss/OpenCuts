@@ -2,35 +2,136 @@ use super::*;
 use opencuts_core::Project;
 use tempfile::NamedTempFile;
 
+fn color_filter(s: &Settings) -> String {
+    if s.color == "Source" {
+        return String::new();
+    }
+    let params = |color: &str, suffix: &str| {
+        let (matrix, transfer, primaries) = match color {
+            "BT.2020 PQ" => ("bt2020nc", "smpte2084", "bt2020"),
+            "BT.2020 HLG" => ("bt2020nc", "arib-std-b67", "bt2020"),
+            _ => ("bt709", "bt709", "bt709"),
+        };
+        format!("matrix{suffix}={matrix}:transfer{suffix}={transfer}:primaries{suffix}={primaries}")
+    };
+    let mut filter = format!("zscale={}", params(&s.color, ""));
+    if s.input_color != "Auto" {
+        filter.push(':');
+        filter.push_str(&params(&s.input_color, "in"));
+    }
+    format!("{filter},")
+}
+
+/// Describe compiled encoders. Hardware support is verified at render time.
 impl Tools {
-    /// Encode the sequence as letterboxed MP4 with the first audio stream or silence.
-    /// Only creates a new file. Commit only after encoding succeeds.
-    pub fn export(&self, project: &Project, encoder: &str, target: &Path) -> Result<()> {
-        project.validate()?;
-        ensure!(!project.clips.is_empty(), "Empty sequence");
-        ensure!(
-            target.extension().is_some_and(|e| e == "mp4"),
-            "Expected .mp4"
-        );
-        ensure!(
-            matches!(
-                encoder,
-                "libx264"
-                    | "libx265"
-                    | "libaom-av1"
-                    | "libsvtav1"
-                    | "mpeg4"
-                    | "h264_nvenc"
-                    | "h264_qsv"
-                    | "h264_amf"
+    /// Report video encoders compiled into this FFmpeg installation.
+    pub fn encoders(&self) -> Result<Vec<String>> {
+        let list = String::from_utf8(checked(
+            self.tool("ffmpeg")
+                .args(["-hide_banner", "-encoders"])
+                .output()?,
+        )?)?;
+        Ok(list
+            .lines()
+            .filter_map(|l| {
+                let mut cols = l.split_whitespace();
+                cols.next()?
+                    .starts_with('V')
+                    .then(|| cols.next().map(String::from))
+                    .flatten()
+            })
+            .collect())
+    }
+    /// Check actual device initialization for this frame size, rate and format.
+    /// A successful one-frame encode does not reserve the device.
+    fn test_device(&self, s: &Settings) -> Result<()> {
+        let mut probe = self.tool("ffmpeg");
+        probe.args([
+            "-v",
+            "error",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            &format!(
+                "color=size={}x{}:rate={},format={}",
+                s.width, s.height, s.fps, s.pixel
             ),
-            "Unsupported MP4 encoder. Try libx264"
-        );
+            "-frames:v",
+            "1",
+        ]);
+        s.video_args(&mut probe);
+        checked(probe.args(["-f","null","-"]).output()?).with_context(||
+        format!("{} failed its device check at {}x{} {} fps. Try libx264, Auto and yuv420p or change the driver / dimensions",s.encoder,s.width,s.height,s.fps))?;
+        Ok(())
+    }
+    /// Compatibility entry point for callers using the original preset.
+    pub fn export(&self, p: &Project, encoder: &str, target: &Path) -> Result<()> {
+        self.render(
+            p,
+            &Settings {
+                encoder: encoder.into(),
+                ..Settings::default()
+            },
+            target,
+        )
+    }
+    /// Render a validated sequence to a fresh file using its extension as container.
+    pub fn render(&self, p: &Project, s: &Settings, target: &Path) -> Result<()> {
+        let subset;
+        let p = if let Some([start, end]) = s.interval {
+            subset = p.interval(start, end)?;
+            &subset
+        } else {
+            p
+        };
+        p.validate()?;
+        ensure!(!p.clips.is_empty(), "Empty sequence");
+        ensure!(!target.exists(), "Choose a new output path");
+        let ext = target
+            .extension()
+            .and_then(|e| e.to_str())
+            .context("Missing extension")?
+            .to_ascii_lowercase();
+        s.validate(&ext)?;
+        let video = !Settings::candidates(&ext).is_empty();
+        let audio = if ext == "gif" { &[][..] } else { &s.tracks[..] };
+        if video {
+            let help = String::from_utf8_lossy(&checked(
+                self.tool("ffmpeg")
+                    .args(["-hide_banner", "-h", &format!("encoder={}", s.encoder)])
+                    .output()?,
+            )?)
+            .into_owned();
+            let formats = help
+                .lines()
+                .find_map(|line| {
+                    line.split_once("Supported pixel formats:")
+                        .map(|(_, list)| list)
+                })
+                .context(
+                    "Encoder unavailable or unknown pixel support. Try libx264 with yuv420p",
+                )?;
+            ensure!(
+                formats.split_whitespace().any(|v| v == s.pixel),
+                "{} supports:{formats}",
+                s.encoder
+            );
+        }
+        if video
+            && ["_nvenc", "_qsv", "_amf", "_videotoolbox"]
+                .iter()
+                .any(|suffix| s.encoder.ends_with(suffix))
+        {
+            self.test_device(s)?;
+        }
         let mut cmd = self.tool("ffmpeg");
         cmd.args(["-v", "error", "-nostdin"]);
         let mut graph = String::new();
         let mut inputs = String::new();
-        for (i, c) in project.clips.iter().enumerate() {
+        let convert = color_filter(s);
+        let (w, h) = (s.width, s.height);
+        for (i, c) in p.clips.iter().enumerate() {
             ensure!(c.path.is_file(), "Missing media: {}", c.path.display());
             let len = format!("{:.9}", (c.end - c.start) as f64 / 1e9);
             cmd.args([
@@ -43,41 +144,132 @@ impl Tools {
                 "-i",
             ])
             .arg(&c.path);
-            graph.push_str(&format!("[{i}:V:0]setpts=PTS-STARTPTS,scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[v{i}];"));
-            if c.audio.is_empty() {
-                graph.push_str(&format!("anullsrc=r=48000:cl=stereo:d={len}[a{i}];"));
-            } else {
-                graph.push_str(&format!("[{i}:a:0]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,apad,atrim=duration={len}[a{i}];"));
+            if video {
+                let alpha = if s.pixel == "rgba" || s.pixel == "argb" || s.pixel.starts_with("yuva")
+                {
+                    "format=rgba,"
+                } else {
+                    ""
+                };
+                graph.push_str(&format!("[{i}:V:0]setpts=PTS-STARTPTS,{convert}{alpha}scale={w}:{h}:force_original_aspect_ratio=decrease:reset_sar=1,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,tpad=stop_mode=clone:stop_duration={len},trim=duration={len}[v{i}];"));
+                inputs.push_str(&format!("[v{i}]"));
             }
-            inputs.push_str(&format!("[v{i}][a{i}]"));
+            for (slot, track) in audio.iter().enumerate() {
+                let hz = s.sample_rate;
+                if *track >= c.audio.len() {
+                    graph.push_str(&format!("anullsrc=r={hz}:cl=stereo:d={len}[a{i}_{slot}];"));
+                } else {
+                    graph.push_str(&format!("[{i}:a:{track}]aresample={hz}:async=1:first_pts=0,aformat=channel_layouts=stereo,apad,atrim=duration={len}[a{i}_{slot}];"));
+                }
+                inputs.push_str(&format!("[a{i}_{slot}]"));
+            }
+        }
+        for track in audio {
+            ensure!(
+                p.clips.iter().any(|c| c.audio.len() > *track)
+                    || (*track == 0 && p.clips.iter().all(|c| c.audio.is_empty())),
+                "Audio index {track} unavailable. Choose an existing stream or disable audio"
+            );
         }
         graph.push_str(&format!(
-            "{inputs}concat=n={}:v=1:a=1[v][a]",
-            project.clips.len()
+            "{inputs}concat=n={}:v={}:a={}",
+            p.clips.len(),
+            usize::from(video),
+            audio.len()
         ));
-        ensure!(!target.exists(), "Choose a new output path");
-        let file = NamedTempFile::new_in(target.parent().context("Missing folder")?)?;
-        checked(
+        if video {
+            graph.push_str("[sequence]");
+        }
+        for j in 0..audio.len() {
+            graph.push_str(&format!("[out{j}]"));
+        }
+        if video {
+            graph.push_str(&format!(";[sequence]fps={},format={}", s.fps, s.pixel));
+            graph.push_str("[video]");
+        }
+        cmd.args(["-filter_complex", &graph]);
+        if video {
+            cmd.args(["-map", "[video]"]);
+            s.video_args(&mut cmd);
+        }
+        for (j, track) in audio.iter().enumerate() {
+            let name = p
+                .clips
+                .iter()
+                .find_map(|c| c.audio.get(*track))
+                .map_or("Silence", String::as_str);
             cmd.args([
-                "-filter_complex",
-                &graph,
                 "-map",
-                "[v]",
-                "-map",
-                "[a]",
-                "-pix_fmt",
-                "yuv420p",
-                "-c:v",
-                encoder,
-                "-c:a",
-                "aac",
-                "-f",
-                "mp4",
-                "-y",
-            ])
-            .arg(file.path())
-            .output()?,
+                &format!("[out{j}]"),
+                &format!("-metadata:s:a:{j}"),
+                &format!("title={name}"),
+            ]);
+        }
+        if !audio.is_empty() {
+            let codec = match ext.as_str() {
+                "webm" => "libopus",
+                "wav" => "pcm_s24le",
+                "flac" => "flac",
+                "mp3" => "libmp3lame",
+                _ => "aac",
+            };
+            cmd.args(["-c:a", codec, "-ar", &s.sample_rate.to_string()]);
+            if !matches!(ext.as_str(), "wav" | "flac") {
+                cmd.args(["-b:a", &format!("{}k", s.audio_kbps)]);
+            }
+        }
+        let folder = target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let file = NamedTempFile::new_in(folder)?;
+        let mux = if ext == "mkv" { "matroska" } else { &ext };
+        checked(cmd.args(["-f",mux,"-y"]).arg(file.path()).output()?).with_context(||format!("Cannot encode {ext}. Check device, color metadata and rates. Try MP4 libx264 yuv420p, Source color, 48000 Hz"))?;
+        let report = checked(
+            self.tool("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "stream=codec_type,width,height,sample_rate,pix_fmt",
+                    "-of",
+                    "json",
+                ])
+                .arg(file.path())
+                .output()?,
         )?;
+        let metadata: Value = serde_json::from_slice(&report)?;
+        let streams = metadata["streams"]
+            .as_array()
+            .context("No output streams")?;
+        let picture = streams.iter().find(|v| v["codec_type"] == "video");
+        if video {
+            let stream = picture.context("Video missing from output")?;
+            ensure!(
+                stream["width"] == w && stream["height"] == h,
+                "Encoder changed resolution. Try software encoding"
+            );
+            ensure!(
+                ext == "gif" || stream["pix_fmt"] == s.pixel,
+                "Encoder produced {} instead of {}. Try a different pixel format",
+                stream["pix_fmt"],
+                s.pixel
+            );
+        }
+        let sound: Vec<_> = streams
+            .iter()
+            .filter(|v| v["codec_type"] == "audio")
+            .collect();
+        ensure!(sound.len() == audio.len(), "Unexpected audio stream count");
+        for stream in sound {
+            ensure!(
+                stream["sample_rate"]
+                    .as_str()
+                    .and_then(|v| v.parse::<u32>().ok())
+                    == Some(s.sample_rate),
+                "Sample rate changed. Try 48000 Hz"
+            );
+        }
         file.persist_noclobber(target)?;
         Ok(())
     }

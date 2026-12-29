@@ -1,6 +1,6 @@
 use anyhow::{Result, bail, ensure};
 use opencuts_core::{Command, Project};
-use opencuts_media::Tools;
+use opencuts_media::{Settings, Tools};
 use opencuts_project::{load, save};
 use std::path::Path;
 
@@ -26,11 +26,15 @@ fn main() -> Result<()> {
                 ensure!(tools.play(&c)?.wait()?.success(), "Playback failed");
             }
         }
+        ["render", path, config, dest] => {
+            let settings: Settings = serde_json::from_slice(&std::fs::read(config)?)?;
+            Tools::discover()?.render(&load(Path::new(path))?, &settings, Path::new(dest))?
+        }
         ["export", path, encoder, dest] => {
             Tools::discover()?.export(&load(Path::new(path))?, encoder, Path::new(dest))?
         }
         _ => bail!(
-            "codecs | import VIDEO NEW.ocproject | inspect PROJECT | edit PROJECT JSON NEW.ocproject | play PROJECT | export PROJECT ENCODER NEW.mp4"
+            "codecs | import VIDEO NEW.ocproject | inspect PROJECT | edit PROJECT JSON NEW.ocproject | play PROJECT | export PROJECT ENCODER NEW.mp4 | render PROJECT SETTINGS.json NEW.EXT"
         ),
     }
     Ok(())

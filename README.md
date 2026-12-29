@@ -25,9 +25,24 @@ $oc = '.\target\release\opencuts-cli.exe'
 & $oc export first.ocproject libx264 result.mp4
 ```
 
-MP4 출력은 현재 720p30, 첫 오디오 스트림 AAC 스테레오이며 무음 입력에는 무음을 채웁니다.
-libx264, libx265, mpeg4를 검증했습니다. 하드웨어 옵션은 장치와 드라이버에 따라 실패할 수 있습니다.
-저장과 내보내기는 새 경로를 사용합니다.
+### 내보내기
+
+**Export settings**에서 컨테이너를 고르고 해상도와 FPS를 입력합니다. 가로·세로를 바꾸려면 Swap을 누릅니다.
+정수 또는 30000/1001 같은 분수로 FPS를 지정합니다. 출력은 원본 비율을 유지하며 여백을 채웁니다.
+장치와 코덱의 실제 제약에 따라 지원하는 설정이 다릅니다. 저장과 내보내기는 새 경로를 사용합니다.
+
+CLI에서도 같은 설정을 사용합니다. 다음 JSON을 UTF-8(BOM 없음)으로 portrait.json에 저장합니다.
+
+```json
+{
+  "width": 1080, "height": 1920, "fps": "60000/1001",
+  "encoder": "libx264", "pixel": "yuv420p", "mode": "VBR", "bitrate": 12000,
+  "sample_rate": 48000, "audio_kbps": 192, "tracks": [0, 1]
+}
+```
+
+`& $oc render first.ocproject portrait.json vertical.mp4`로 실행합니다. 예제는 오디오가 두 개 이상인 소스용입니다.
+`export`는 하위 호환용 720p30 프리셋입니다. [세부 설정과 제약](docs/EXPORT.md)을 참고하세요.
 
 ## 기존 Python 편집기
 

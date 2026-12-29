@@ -1,3 +1,5 @@
+mod output;
+mod queue;
 mod timeline;
 use anyhow::{Result, ensure};
 use eframe::egui;
@@ -11,6 +13,7 @@ enum Event {
     Open(Project),
     Edited(Project),
     Info(String),
+    Ready(Vec<String>),
     Saved(String),
 }
 #[derive(Default)]
@@ -21,7 +24,8 @@ struct Editor {
     status: String,
     undo: Vec<Project>,
     redo: Vec<Project>,
-    encoder: String,
+    output: output::Panel,
+    renders: queue::Queue,
     dirty: bool,
 }
 
@@ -38,6 +42,10 @@ impl Editor {
     fn accept(&mut self, e: Event) {
         self.status.clear();
         match e {
+            Event::Ready(encoders) => {
+                self.output.encoders = encoders;
+                self.status = "Codec tools ready".into();
+            }
             Event::Info(s) => self.status = s,
             Event::Saved(s) => {
                 self.status = s;
@@ -179,33 +187,9 @@ impl Editor {
                 });
             }
         });
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("codec")
-                .selected_text(&self.encoder)
-                .show_ui(ui, |ui| {
-                    for enc in [
-                        "libx264",
-                        "libx265",
-                        "mpeg4",
-                        "h264_nvenc",
-                        "h264_qsv",
-                        "h264_amf",
-                    ] {
-                        ui.selectable_value(&mut self.encoder, enc.to_string(), enc);
-                    }
-                });
-            if ui.button("Export MP4").clicked()
-                && let Some(path) = FileDialog::new().set_file_name("render.mp4").save_file()
-            {
-                let p = self.project.clone();
-                let enc = self.encoder.clone();
-                self.task(&ctx, move || {
-                    Tools::discover()?.export(&p, &enc, &path)?;
-                    Ok(Event::Info(format!("Exported {}", path.display())))
-                });
-            }
-            ui.label("720p / 30 fps / first audio stream");
-        });
+        if ui.button("Export settings").clicked() {
+            self.output.open = true;
+        }
     }
 }
 impl eframe::App for Editor {
@@ -224,7 +208,12 @@ impl eframe::App for Editor {
         self.selected = self
             .selected
             .min(self.project.clips.len().saturating_sub(1));
-        if self.dirty
+        self.renders.update(ctx);
+        if self.renders.busy() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.status =
+                "Wait for the current render before closing. Pending jobs can be removed.".into();
+        } else if self.dirty
             && ctx.input(|i| i.viewport().close_requested())
             && rfd::MessageDialog::new()
                 .set_title("Discard unsaved edits and close?")
@@ -233,6 +222,12 @@ impl eframe::App for Editor {
                 != rfd::MessageDialogResult::Yes
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        if self.pending.is_none()
+            && let Some((settings, path)) = self.output.show(ctx, &self.project)
+        {
+            self.renders.enqueue(self.project.clone(), settings, path);
+            ctx.request_repaint();
         }
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_enabled_ui(self.pending.is_none(), |ui| {
@@ -243,6 +238,7 @@ impl eframe::App for Editor {
                 timeline::draw(ui, &self.project, &mut self.selected);
             });
             egui::ScrollArea::vertical().show(ui, |ui| {
+                self.renders.draw(ui);
                 ui.label(&self.status);
             });
         });
@@ -254,12 +250,10 @@ fn main() -> eframe::Result {
         eframe::NativeOptions::default(),
         Box::new(|cc| {
             let mut editor = Editor {
-                encoder: "libx264".into(),
                 ..Default::default()
             };
             editor.task(&cc.egui_ctx, || {
-                Tools::discover()?;
-                Ok(Event::Info("Codec tools ready".into()))
+                Ok(Event::Ready(Tools::discover()?.encoders()?))
             });
             Ok(Box::new(editor))
         }),
