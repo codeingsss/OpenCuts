@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod bin;
+mod home;
 mod monitor;
 mod output;
 mod queue;
@@ -10,20 +11,21 @@ use anyhow::Result;
 use eframe::egui;
 use opencuts_core::{Command, Project};
 use opencuts_media::Tools;
-use opencuts_project::load;
+use std::path::PathBuf;
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 enum Event {
-    Open(Project, String),
+    Open(Project, PathBuf, Vec<u8>, Vec<PathBuf>),
     Edited(Project),
     Info(String),
-    Ready(Vec<String>),
-    Saved(String),
+    Ready(Vec<String>, Vec<PathBuf>),
+    Saved(PathBuf, Vec<u8>),
 }
 #[derive(Default)]
 struct Editor {
     project: Project,
+    home: home::Home,
     selected: usize,
     monitor: monitor::Monitor,
     lane: timeline::Timeline,
@@ -57,23 +59,26 @@ impl Editor {
     }
     fn accept(&mut self, e: Event) {
         self.status.clear();
-        if let Event::Saved(label) = &e {
-            self.title = Some(bin::name(std::path::Path::new(
-                label.trim_start_matches("저장 완료  "),
-            )));
-        }
         match e {
-            Event::Ready(encoders) => {
+            Event::Ready(encoders, recent) => {
+                self.home.recent = recent;
                 self.output.encoders = encoders;
                 self.status = "Codec tools ready".into();
             }
             Event::Info(s) => self.status = s,
-            Event::Saved(s) => {
-                self.status = s;
+            Event::Saved(path, data) => {
+                self.status = format!("저장 완료  {}", path.display());
+                self.home.current = Some((path, data));
                 self.dirty = false;
             }
-            Event::Open(p, title) => {
-                self.title = Some(title);
+            Event::Open(p, path, data, recent) => {
+                self.home.active = true;
+                self.home.current = Some((path.clone(), data));
+                self.home.recent = recent;
+                self.title = path.file_stem().map(|v| v.to_string_lossy().into_owned());
+                self.tab = 0;
+                self.focus_mode = false;
+                self.lane = Default::default();
                 self.media = bin::Bin::default();
                 self.project = p;
                 self.monitor.reset(0);
@@ -139,7 +144,7 @@ impl Editor {
         }
     }
     fn launch_project(&mut self, ctx: &egui::Context, path: std::path::PathBuf) {
-        self.task(ctx, move || Ok(Event::Open(load(&path)?, bin::name(&path))));
+        self.task(ctx, move || home::opened(path));
     }
 }
 impl eframe::App for Editor {
@@ -162,6 +167,10 @@ impl eframe::App for Editor {
             && let Some(path) = self.startup.take()
         {
             self.launch_project(ctx, path);
+        }
+        if !self.home.active {
+            self.home_screen(ctx);
+            return;
         }
         self.media.sync(&self.project);
         self.renders.update(ctx);
@@ -225,7 +234,7 @@ fn main() -> eframe::Result {
                 .filter(|p| p.extension().is_some_and(|v| v == "ocproject"));
             editor.startup = startup;
             editor.task(&cc.egui_ctx, || {
-                Ok(Event::Ready(Tools::discover()?.encoders()?))
+                Ok(Event::Ready(Tools::discover()?.encoders()?, home::recent()))
             });
             Ok(Box::new(editor))
         }),

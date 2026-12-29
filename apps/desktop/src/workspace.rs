@@ -43,6 +43,24 @@ impl Editor {
     fn top(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         ui.horizontal_centered(|ui| {
+            if ui
+                .add_enabled(!self.renders.busy(), Button::new("‹ 프로젝트"))
+                .clicked()
+                && (!self.dirty
+                    || rfd::MessageDialog::new()
+                        .set_title("저장하지 않은 변경을 버리고 프로젝트 목록으로 돌아갈까요?")
+                        .set_buttons(rfd::MessageButtons::YesNo)
+                        .show()
+                        == rfd::MessageDialogResult::Yes)
+            {
+                let recent = std::mem::take(&mut self.home.recent);
+                let encoders = std::mem::take(&mut self.output.encoders);
+                *self = Self::default();
+                self.home.recent = recent;
+                self.output.encoders = encoders;
+                ctx.request_repaint();
+                return;
+            }
             logo(ui);
             ui.label(RichText::new("OpenCuts").size(18.).strong());
             ui.add_space(6.);
@@ -59,7 +77,13 @@ impl Editor {
             {
                 self.launch_project(&ctx, path);
             }
-            if ui.button("다른 이름으로 저장").clicked()
+            if ui.button("저장").clicked()
+                || !self.output.open
+                    && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::S))
+            {
+                self.save_current(&ctx);
+            }
+            if ui.button("복사본 저장").clicked()
                 && let Some(path) = FileDialog::new()
                     .set_file_name("edit.ocproject")
                     .save_file()
@@ -67,7 +91,7 @@ impl Editor {
                 let p = self.project.clone();
                 self.task(&ctx, move || {
                     save(&p, &path)?;
-                    Ok(Event::Saved(format!("저장 완료  {}", path.display())))
+                    crate::home::opened(path)
                 });
             }
             ui.separator();

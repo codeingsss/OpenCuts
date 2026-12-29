@@ -17,7 +17,7 @@ JSON 루트는 version(1)과 clips 배열이다. 각 항목의 path는 절대 �
 codec은 비디오 코덱 이름이고 audio는 원본 순서의 트랙 이름 배열이다. 누락된 제목은 Audio 1부터 순차 부여한다.
 명령은 Append(Clip), Remove(index), Trim(index,start,end), Split(index,at)이다. 인덱스는 0부터 시작한다.
 선택 필드 adjust는 scale(크기 %), x와 y(캔버스 대비 %), rotation(도), flip(수평 반전), gain_db(클립 이득), mute(음소거)를 기록한다. 이전 파일은 원본 크기와 0 dB로 열린다. Command::Adjust, Move, Duplicate, Relink도 CLI에서 사용한다.
-Project::apply는 검증한 새 스냅샷을 반환한다. load는 버전과 범위를 검사하고 save는 신규 경로만 허용한다.
+Project::apply는 검증한 새 스냅샷을 반환한다. load는 버전과 범위를 검사하고 save는 새 파일만 생성한다. snapshot은 검증한 프로젝트와 원본 바이트를 반환한다. update는 열었을 때의 바이트와 디스크를 대조하고 같은 디렉터리의 임시 파일을 원자적으로 교체한다. 외부 프로세스와의 동시 쓰기 잠금은 지원하지 않는다.
 
 ## UI 후보 비교
 

@@ -2287,6 +2287,7 @@ dependencies = [
  "opencuts-core",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
