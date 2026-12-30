@@ -100,7 +100,7 @@ impl Tools {
         let mut cmd = self.tool("ffmpeg");
         cmd.args(["-v", "error", "-nostdin"]);
         let mut graph = String::new();
-        let mut inputs = String::new();
+        let mut audio_labels = vec![vec![String::new(); p.clips.len()]; audio.len()];
         let convert = color_filter(s);
         let (w, h) = (s.width, s.height);
         for (i, c) in p.clips.iter().enumerate() {
@@ -126,33 +126,24 @@ impl Tools {
             .arg(&c.path);
             if video {
                 if c.kind == MediaKind::Audio {
-                    let background =
-                        if s.pixel == "rgba" || s.pixel == "argb" || s.pixel.starts_with("yuva") {
-                            "black@0"
-                        } else {
-                            "black"
-                        };
                     graph.push_str(&format!(
-                        "color=c={background}:s={w}x{h}:r={}:d={len},setsar=1[v{i}];",
+                        "color=c=black@0:s={w}x{h}:r={}:d={len},format=rgba,setsar=1[v{i}];",
                         s.fps
                     ));
-                    inputs.push_str(&format!("[v{i}]"));
                 } else {
-                    let alpha =
-                        if s.pixel == "rgba" || s.pixel == "argb" || s.pixel.starts_with("yuva") {
-                            "format=rgba,"
-                        } else {
-                            ""
-                        };
                     let transform = geometry(c.adjust, w, h);
-                    graph.push_str(&format!("[{i}:V:0]setpts=PTS-STARTPTS,{convert}{alpha}scale={w}:{h}:force_original_aspect_ratio=decrease:reset_sar=1,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1{transform},setsar=1,tpad=stop_mode=clone:stop_duration={len},trim=duration={len}[v{i}];"));
-                    inputs.push_str(&format!("[v{i}]"));
+                    graph.push_str(&format!("[{i}:V:0]setpts=PTS-STARTPTS,{convert}format=rgba,scale={w}:{h}:force_original_aspect_ratio=decrease:reset_sar=1,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1{transform},setsar=1,tpad=stop_mode=clone:stop_duration={len},trim=duration={len},setpts=PTS-STARTPTS[v{i}];"));
                 }
             }
             for (slot, track) in audio.iter().enumerate() {
                 let hz = s.sample_rate;
+                let start = p.clip_start(i).context("Clip has no timeline position")?;
+                let delay = start / 1_000_000;
+                let total = p.duration() as f64 / 1e9;
+                let label = format!("a{i}_{slot}");
+                audio_labels[slot][i] = label.clone();
                 if *track >= c.audio.len() {
-                    graph.push_str(&format!("anullsrc=r={hz}:cl=stereo:d={len}[a{i}_{slot}];"));
+                    graph.push_str(&format!("anullsrc=r={hz}:cl=stereo:d={total:.9},atrim=duration={total:.9},asetpts=PTS-STARTPTS[{label}];"));
                 } else {
                     let edit = c.audio_edits.get(*track).copied().unwrap_or_default();
                     let gain_db = c.adjust.gain_db.saturating_add(edit.gain_db).clamp(-90, 24);
@@ -168,9 +159,8 @@ impl Tools {
                     } else {
                         format!("stereotools=balance_out={:.2},", edit.pan as f32 / 100.)
                     };
-                    graph.push_str(&format!("[{i}:a:{track}]{gain}aresample={hz}:async=1:first_pts=0,aformat=channel_layouts=stereo,{pan}apad,atrim=duration={len}[a{i}_{slot}];"));
+                    graph.push_str(&format!("[{i}:a:{track}]{gain}aresample={hz}:async=1:first_pts=0,aformat=channel_layouts=stereo,{pan}apad,atrim=duration={len},adelay={delay}:all=1,apad,atrim=duration={total:.9},asetpts=PTS-STARTPTS[{label}];"));
                 }
-                inputs.push_str(&format!("[a{i}_{slot}]"));
             }
         }
         for track in audio {
@@ -180,21 +170,50 @@ impl Tools {
                 "Audio index {track} unavailable. Choose an existing stream or disable audio"
             );
         }
-        graph.push_str(&format!(
-            "{inputs}concat=n={}:v={}:a={}",
-            p.clips.len(),
-            usize::from(video),
-            audio.len()
-        ));
         if video {
-            graph.push_str("[sequence]");
+            let tracks = p.track_count();
+            let total = p.duration() as f64 / 1e9;
+            for track in 0..tracks {
+                let clips: Vec<_> = p
+                    .clips
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| usize::from(c.track) == track)
+                    .map(|(i, _)| i)
+                    .collect();
+                if clips.is_empty() {
+                    graph.push_str(&format!(
+                        "color=c=black@0:s={w}x{h}:r={}:d={total:.9},format=rgba[vtrack{track}];",
+                        s.fps
+                    ));
+                    continue;
+                }
+                let refs = clips.iter().map(|i| format!("[v{i}]")).collect::<String>();
+                graph.push_str(&format!("{refs}concat=n={}:v=1:a=0, tpad=stop_mode=add:stop_duration={total:.9}:color=black@0,trim=duration={total:.9},setpts=PTS-STARTPTS[vtrack{track}];",clips.len()));
+            }
+            graph.push_str(&format!(
+                "color=c=black@0:s={w}x{h}:r={}:d={total:.9},format=rgba[vbase];",
+                s.fps
+            ));
+            let mut base = "vbase".to_owned();
+            for track in 0..tracks {
+                let next = format!("vcomp{track}");
+                graph.push_str(&format!(
+                    "[{base}][vtrack{track}]overlay=shortest=0:eof_action=pass:format=auto[{next}];"
+                ));
+                base = next;
+            }
+            graph.push_str(&format!("[{base}]fps={},format={}[video]", s.fps, s.pixel));
         }
-        for j in 0..audio.len() {
-            graph.push_str(&format!("[out{j}]"));
+        if graph.ends_with(';') {
+            graph.pop();
         }
-        if video {
-            graph.push_str(&format!(";[sequence]fps={},format={}", s.fps, s.pixel));
-            graph.push_str("[video]");
+        for (j, labels) in audio_labels.iter().enumerate() {
+            let inputs = labels
+                .iter()
+                .map(|label| format!("[{label}]"))
+                .collect::<String>();
+            graph.push_str(&format!(";{inputs}amix=inputs={}:duration=longest:normalize=0,atrim=duration={:.9},asetpts=PTS-STARTPTS[out{j}]",labels.len(),p.duration() as f64 / 1e9));
         }
         cmd.args(["-filter_complex", &graph]);
         Ok(cmd)

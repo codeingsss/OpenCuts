@@ -218,7 +218,7 @@ impl Panel {
                     }
                 }
                 ui.separator();
-                let duration = p.clips.iter().map(|c| c.end - c.start).sum::<u64>();
+                let duration = p.duration();
                 let mut partial = s.interval.is_some();
                 if ui
                     .checkbox(&mut partial, "지정한 구간만 내보내기 (초)")

@@ -68,13 +68,17 @@ impl Timeline {
         let mut action = None;
         let duration = p.duration();
         let lane = ui.available_width() - 96.;
+        let video_tracks = p.track_count().max(2);
+        let video_height = 76.;
         let audio_tracks = p.clips.iter().map(|c| c.audio.len()).max().unwrap_or(0);
         let audio_height = if audio_tracks == 0 {
             0.
         } else {
             ((ui.available_height() - 112.) / audio_tracks as f32).clamp(18., 44.)
         };
-        let timeline_height = 108. + audio_height * audio_tracks as f32;
+        let video_top = 27.;
+        let video_bottom = video_top + video_height * video_tracks as f32;
+        let timeline_height = video_bottom + 5. + audio_height * audio_tracks as f32;
         if self.fit && duration > 0 {
             self.zoom = ((lane - 55.).max(40.) * 1e9 / duration as f32).max(0.001);
         }
@@ -91,10 +95,16 @@ impl Timeline {
                     ink,
                 );
             };
-            draw(64., "V1".into(), WHITE);
+            for track in 0..video_tracks {
+                draw(
+                    video_top + video_height * track as f32 + 17.,
+                    format!("V{}", track + 1),
+                    if track == 0 { WHITE } else { MUTED },
+                );
+            }
             for track in 0..audio_tracks {
                 draw(
-                    108. + audio_height * track as f32 + 14.,
+                    video_bottom + 5. + audio_height * track as f32 + 14.,
                     format!("A{}", track + 1),
                     MUTED,
                 );
@@ -132,13 +142,26 @@ impl Timeline {
                     if response.drag_started()
                         && let Some(pointer) = ui.input(|i| i.pointer.press_origin())
                         && pointer.y > rect.top() + 27.
-                        && pointer.y < rect.top() + 103.
+                        && pointer.y < rect.top() + video_bottom
                     {
                         self.anchor = pointer.x;
-                        let mut from = 0;
                         for (i, c) in p.clips.iter().enumerate() {
+                            let Some(from) = p.clip_start(i) else {
+                                continue;
+                            };
                             let to = from + (c.end - c.start);
+                            let row_top =
+                                rect.top() + video_top + f32::from(c.track) * video_height;
+                            if pointer.x >= x(from)
+                                && pointer.x < x(to)
+                                && pointer.y >= row_top
+                                && pointer.y < row_top + video_height
+                            {
+                                *selected = i;
+                            }
                             if i == *selected
+                                && pointer.y >= row_top
+                                && pointer.y < row_top + video_height
                                 && x(to) - x(from) > 25.
                                 && (pointer.x - x(from)).abs() < 9.
                             {
@@ -146,17 +169,22 @@ impl Timeline {
                                 break;
                             }
                             if i == *selected
+                                && pointer.y >= row_top
+                                && pointer.y < row_top + video_height
                                 && x(to) - x(from) > 25.
                                 && (pointer.x - x(to)).abs() < 9.
                             {
                                 self.drag = Some(Drag::Out(i));
                                 break;
                             }
-                            if pointer.x >= x(from) && pointer.x < x(to) {
+                            if pointer.x >= x(from)
+                                && pointer.x < x(to)
+                                && pointer.y >= row_top
+                                && pointer.y < row_top + video_height
+                            {
                                 self.drag = Some(Drag::Move(i));
                                 break;
                             }
-                            from = to;
                         }
                     }
                     if duration > 0
@@ -164,15 +192,29 @@ impl Timeline {
                         && (response.clicked() || response.dragged())
                         && let Some(pointer) = response.interact_pointer_pos()
                     {
-                        seek = Some(at(pointer.x).min(duration - 1));
+                        let clip_hit = p.clips.iter().enumerate().find_map(|(i, clip)| {
+                            let start = p.clip_start(i)?;
+                            let row_top =
+                                rect.top() + video_top + f32::from(clip.track) * video_height;
+                            (pointer.x >= x(start)
+                                && pointer.x < x(start + clip.end - clip.start)
+                                && pointer.y >= row_top
+                                && pointer.y < row_top + video_height)
+                                .then_some(i)
+                        });
+                        if let Some(index) = clip_hit {
+                            *selected = index;
+                        } else {
+                            seek = Some(at(pointer.x).min(duration - 1));
+                        }
                     }
                     let tick = 10f64.powf((65. / self.zoom as f64).log10().ceil());
                     let mut t = (at(viewport.left()) as f64 / 1e9 / tick).floor() * tick;
                     let top = rect.top();
-                    let bottom = top + 103.;
+                    let bottom = top + video_bottom;
                     painter.rect_filled(
                         Rect::from_min_max(
-                            pos2(rect.left(), top + 27.),
+                            pos2(rect.left(), top + video_top),
                             pos2(rect.right(), bottom),
                         ),
                         5.,
@@ -214,18 +256,22 @@ impl Timeline {
                         );
                         return;
                     }
-                    let mut start = 0;
                     for (i, c) in p.clips.iter().enumerate() {
+                        let Some(start) = p.clip_start(i) else {
+                            continue;
+                        };
                         let end = start + (c.end - c.start);
-                        let item =
-                            Rect::from_min_max(pos2(x(start), top + 27.), pos2(x(end), bottom));
+                        let row_top = top + video_top + f32::from(c.track) * video_height;
+                        let item = Rect::from_min_max(
+                            pos2(x(start), row_top),
+                            pos2(x(end), row_top + video_height - 2.),
+                        );
                         if self.snap
                             && let Some(ns) = seek
                             && (x(ns) - x(start)).abs() <= 5.
                         {
                             seek = Some(start);
                         }
-                        start = end;
                         if item.left() > viewport.right() {
                             break;
                         }
@@ -235,12 +281,12 @@ impl Timeline {
                         let selected = i == *selected;
                         let color = if c.kind == MediaKind::Audio {
                             if selected {
-                                C::from_rgb(47, 54, 65)
+                                C::from_rgb(54, 72, 80)
                             } else {
                                 C::from_rgb(38, 43, 51)
                             }
                         } else if selected {
-                            C::from_rgb(24, 107, 109)
+                            C::from_rgb(18, 128, 126)
                         } else {
                             C::from_rgb(42, 74, 107)
                         };
@@ -394,8 +440,7 @@ impl Timeline {
                                     } else {
                                         b = b.saturating_add_signed(shift).clamp(a + 1, c.duration);
                                     }
-                                    let from: u64 =
-                                        p.clips[..index].iter().map(|v| v.end - v.start).sum();
+                                    let from = p.clip_start(index).unwrap_or_default();
                                     let ns = if matches!(drag, Drag::In(_)) {
                                         from.saturating_add_signed(shift)
                                     } else {
@@ -412,13 +457,43 @@ impl Timeline {
                                     )
                                 }
                                 Drag::Move(index) => {
-                                    let to = p.locate(time).map_or(index, |(i, _)| i);
-                                    let ns = p.clips[..to].iter().map(|v| v.end - v.start).sum();
-                                    (
-                                        Command::Move { index, to },
-                                        ns,
-                                        format!("{} → {}", index + 1, to + 1),
-                                    )
+                                    let target_track = (((pointer.y - (top + video_top))
+                                        / video_height)
+                                        .floor()
+                                        .max(0.)
+                                        as u8)
+                                        .min(7);
+                                    if target_track != c.track {
+                                        (
+                                            Command::AssignTrack {
+                                                index,
+                                                track: target_track,
+                                            },
+                                            time,
+                                            format!("V{}", target_track + 1),
+                                        )
+                                    } else {
+                                        let to = p
+                                            .clips
+                                            .iter()
+                                            .enumerate()
+                                            .filter(|(i, clip)| {
+                                                *i != index && clip.track == c.track
+                                            })
+                                            .find(|(i, clip)| {
+                                                p.clip_start(*i).unwrap_or_default() >= time
+                                                    || p.clip_start(*i).unwrap_or_default()
+                                                        + (clip.end - clip.start)
+                                                        > time
+                                            })
+                                            .map_or(index, |(i, _)| i);
+                                        let ns = p.clip_start(to).unwrap_or_default();
+                                        (
+                                            Command::Move { index, to },
+                                            ns,
+                                            format!("{} → {}", index + 1, to + 1),
+                                        )
+                                    }
                                 }
                             };
                             painter.vline(x(head), rect.y_range(), Stroke::new(2.0_f32, MINT));
@@ -482,6 +557,7 @@ mod tests {
         let bin = Bin::default();
         let mut project = Project::default();
         project.clips.push(opencuts_core::Clip {
+            track: 0,
             kind: opencuts_core::MediaKind::Video,
             path: std::env::current_exe().unwrap(),
             start: 0,
@@ -510,7 +586,7 @@ mod tests {
                 .shapes
                 .iter()
                 .find_map(|shape| match &shape.shape {
-                    egui::Shape::Rect(r) if r.fill == C::from_rgb(24, 107, 109) => Some(r.rect),
+                    egui::Shape::Rect(r) if r.fill == C::from_rgb(18, 128, 126) => Some(r.rect),
                     _ => None,
                 })
                 .expect("Missing clip body");
@@ -528,8 +604,9 @@ mod tests {
                 },
             ]
         };
-        paint(click(rect.center(), true));
-        let (_, time) = paint(click(rect.center(), false));
+        let ruler = pos2(rect.center().x, rect.top() - 19.);
+        paint(click(ruler, true));
+        let (_, time) = paint(click(ruler, false));
         assert!(time.abs_diff(2_000_000_000) < 10_000_000);
         let edge = rect.right_center() - vec2(3., 0.);
         let trim = edge - vec2(rect.width() / 4., 0.);
@@ -541,5 +618,73 @@ mod tests {
         };
         assert_eq!((index, start), (0, 0));
         assert!(end.abs_diff(3_000_000_000) < 10_000_000, "{end}");
+    }
+
+    #[test]
+    fn clicking_an_overlapping_lane_selects_its_clip_without_seeking() {
+        let ctx = egui::Context::default();
+        let mut lane = Timeline::default();
+        let mut selected = 0;
+        let mut monitor = Monitor::default();
+        monitor.position = 900_000_000;
+        let bin = Bin::default();
+        let fixture = std::env::current_exe().unwrap();
+        let clip = |track| opencuts_core::Clip {
+            track,
+            kind: MediaKind::Video,
+            path: fixture.clone(),
+            start: 0,
+            end: 2_000_000_000,
+            duration: 2_000_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Default::default(),
+        };
+        let project = Project {
+            clips: vec![clip(0), clip(1)],
+            ..Default::default()
+        };
+        let frame = |events, lane: &mut Timeline, selected: &mut usize, monitor: &mut Monitor| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 300.))),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    lane.draw(ui, &project, selected, monitor, &bin);
+                });
+            })
+        };
+        let output = frame(vec![], &mut lane, &mut selected, &mut monitor);
+        let second_lane = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill == C::from_rgb(42, 74, 107) && rect.rect.height() > 60. =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .expect("V2 clip body");
+        let pos = second_lane.center();
+        let pointer = |pressed| {
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        };
+        frame(pointer(true), &mut lane, &mut selected, &mut monitor);
+        frame(pointer(false), &mut lane, &mut selected, &mut monitor);
+        assert_eq!(selected, 1);
+        assert_eq!(monitor.position, 900_000_000);
     }
 }

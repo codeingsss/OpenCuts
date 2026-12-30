@@ -72,13 +72,7 @@ impl Session {
                 let sequence = if play {
                     p.interval(start, end)?
                 } else {
-                    let (index, offset) = p.locate(start).context("No clip at the playhead")?;
-                    let mut c = p.clips[index].clone();
-                    c.start = offset;
-                    Project {
-                        clips: vec![c],
-                        ..Default::default()
-                    }
+                    p.interval(start, (start + timestamp(1)).min(end))?
                 };
                 let video = tools.preview(&sequence, !play)?;
                 let mut audio = None;

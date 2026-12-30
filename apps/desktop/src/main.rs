@@ -254,6 +254,7 @@ mod history_tests {
         let ctx = egui::Context::default();
         let mut editor = Editor::default();
         editor.project.clips.push(opencuts_core::Clip {
+            track: 0,
             kind: opencuts_core::MediaKind::Video,
             path: std::env::current_exe().unwrap(),
             start: 0,

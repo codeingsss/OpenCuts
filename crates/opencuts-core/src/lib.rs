@@ -1,6 +1,7 @@
-//! Ordered single-track sequence. All time values are nanoseconds.
+//! Nonlinear timeline project model. All time values are nanoseconds.
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// Non-destructive adjustments. Position is a percentage of the output canvas.
@@ -31,6 +32,9 @@ impl Default for Adjust {
 /// Half-open video interval with an absolute local source.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Clip {
+    /// Zero-based timeline lane. Version 1 projects without this field use V1.
+    #[serde(default)]
+    pub track: u8,
     /// Whether the source is motion video, audio-only, or a still image.
     #[serde(default)]
     pub kind: MediaKind,
@@ -98,6 +102,11 @@ pub enum Command {
         track: usize,
         value: AudioEdit,
     },
+    /// Move one clip to a video lane. Clips remain sequential within each lane.
+    AssignTrack {
+        index: usize,
+        track: u8,
+    },
     /// Move a clip to a final index, closing the old gap and inserting at the destination.
     Move {
         index: usize,
@@ -125,12 +134,13 @@ impl Project {
     /// Reject unsupported versions, invalid intervals and duration overflow.
     pub fn validate(&self) -> Result<()> {
         ensure!(self.version == 1, "Unsupported project version");
-        let mut total = 0u64;
+        let mut totals = HashMap::<u8, u64>::new();
         for c in &self.clips {
             ensure!(
                 c.path.is_absolute() && c.start < c.end && c.end <= c.duration,
                 "Invalid source or range"
             );
+            ensure!(c.track < 8, "Timeline supports tracks V1 through V8");
             let a = c.adjust;
             ensure!(
                 (1..=400).contains(&a.scale)
@@ -147,7 +157,8 @@ impl Project {
                 }),
                 "Invalid audio stream adjustment"
             );
-            total = total
+            let total = totals.entry(c.track).or_default();
+            *total = total
                 .checked_add(c.end - c.start)
                 .ok_or_else(|| anyhow::anyhow!("Sequence too long"))?;
         }
@@ -155,19 +166,46 @@ impl Project {
     }
     /// Total duration in nanoseconds of a validated project.
     pub fn duration(&self) -> u64 {
-        self.clips.iter().map(|c| c.end - c.start).sum()
+        let mut ends = HashMap::<u8, u64>::new();
+        for clip in &self.clips {
+            *ends.entry(clip.track).or_default() += clip.end - clip.start;
+        }
+        ends.values().copied().max().unwrap_or_default()
+    }
+    /// Start time of a clip in its lane's sequential order, in nanoseconds.
+    pub fn clip_start(&self, index: usize) -> Option<u64> {
+        let clip = self.clips.get(index)?;
+        Some(
+            self.clips[..index]
+                .iter()
+                .filter(|previous| previous.track == clip.track)
+                .map(|previous| previous.end - previous.start)
+                .sum(),
+        )
+    }
+    /// Number of lanes needed to display the highest assigned track.
+    pub fn track_count(&self) -> usize {
+        self.clips
+            .iter()
+            .map(|clip| usize::from(clip.track) + 1)
+            .max()
+            .unwrap_or(1)
     }
     /// Map timeline nanoseconds to a clip index and absolute source nanoseconds.
     /// An exact edit boundary belongs to the clip on its right.
-    pub fn locate(&self, mut time: u64) -> Option<(usize, u64)> {
+    pub fn locate(&self, time: u64) -> Option<(usize, u64)> {
+        let mut found: Option<(usize, u64)> = None;
         for (i, c) in self.clips.iter().enumerate() {
+            let start = self.clip_start(i)?;
             let len = c.end - c.start;
-            if time < len {
-                return Some((i, c.start + time));
+            if time >= start
+                && time < start + len
+                && found.is_none_or(|(previous, _)| c.track > self.clips[previous].track)
+            {
+                found = Some((i, c.start + time - start));
             }
-            time -= len;
         }
-        None
+        found
     }
     /// Slice the timeline at [start,end) in nanoseconds without changing source offsets.
     /// Reject empty or out-of-bounds requests.
@@ -175,18 +213,22 @@ impl Project {
         self.validate()?;
         ensure!(start < end, "End must be after start");
         let mut result = Project::default();
-        let mut cursor = 0;
+        let mut cursors = HashMap::<u8, u64>::new();
         for clip in &self.clips {
-            let limit = cursor + (clip.end - clip.start);
-            if start < limit && end > cursor {
+            let cursor = cursors.entry(clip.track).or_default();
+            let limit = *cursor + (clip.end - clip.start);
+            if start < limit && end > *cursor {
                 let mut trimmed = clip.clone();
-                trimmed.start = clip.start + (start.max(cursor) - cursor);
-                trimmed.end = clip.start + (end.min(limit) - cursor);
+                trimmed.start = clip.start + (start.max(*cursor) - *cursor);
+                trimmed.end = clip.start + (end.min(limit) - *cursor);
                 result.clips.push(trimmed);
             }
-            cursor = limit;
+            *cursor = limit;
         }
-        ensure!(end <= cursor, "Requested end exceeds sequence duration");
+        ensure!(
+            end <= self.duration(),
+            "Requested end exceeds sequence duration"
+        );
         Ok(result)
     }
 
@@ -210,6 +252,13 @@ impl Project {
                 ensure!(track < c.audio.len(), "Missing audio stream");
                 c.audio_edits.resize(c.audio.len(), AudioEdit::default());
                 c.audio_edits[track] = value;
+            }
+            Command::AssignTrack { index, track } => {
+                ensure!(track < 8, "Timeline supports tracks V1 through V8");
+                clips
+                    .get_mut(index)
+                    .ok_or_else(|| anyhow::anyhow!("Missing clip"))?
+                    .track = track;
             }
             Command::Adjust { index, value } => {
                 let c = clips
@@ -241,9 +290,11 @@ impl Project {
                     let (start, end) = (c.start, c.end);
                     let adjust = c.adjust;
                     let audio_edits = c.audio_edits.clone();
+                    let track = c.track;
                     *c = source.clone();
                     c.adjust = adjust;
                     c.audio_edits = audio_edits.into_iter().take(c.audio.len()).collect();
+                    c.track = track;
                     c.start = start;
                     c.end = end;
                 }
@@ -338,6 +389,7 @@ mod tests {
     #[test]
     fn split_preserves_range() -> Result<()> {
         let p = Project::default().apply(Command::Append(Clip {
+            track: 0,
             kind: MediaKind::Video,
             path: std::env::current_exe()?,
             start: 10,
@@ -374,6 +426,40 @@ mod tests {
         assert!(q.apply(Command::Relink { index: 0, source }).is_err());
         assert!(p.interval(0, 11).is_err());
         assert_eq!(p.clips.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn independent_video_lanes_overlap_and_slice_together() -> Result<()> {
+        let clip = |track, len| Clip {
+            track,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable path"),
+            start: 0,
+            end: len,
+            duration: len,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        let project = Project::default()
+            .apply(Command::Append(clip(0, 4_000_000_000)))?
+            .apply(Command::Append(clip(1, 2_000_000_000)))?;
+        assert_eq!(project.track_count(), 2);
+        assert_eq!(project.duration(), 4_000_000_000);
+        assert_eq!(project.clip_start(1), Some(0));
+        assert_eq!(project.locate(500_000_000), Some((1, 500_000_000)));
+        assert_eq!(project.locate(2_500_000_000), Some((0, 2_500_000_000)));
+        let slice = project.interval(1_000_000_000, 3_000_000_000)?;
+        assert_eq!(slice.duration(), 2_000_000_000);
+        assert_eq!(slice.clips.len(), 2);
+        assert_eq!(
+            (slice.clips[0].start, slice.clips[0].end),
+            (1_000_000_000, 3_000_000_000)
+        );
+        assert_eq!(slice.clips[1].start, 1_000_000_000);
+        assert_eq!(slice.locate(0), Some((1, 1_000_000_000)));
         Ok(())
     }
 }

@@ -527,6 +527,7 @@ mod launcher_tests {
         ));
         assert!(app.home.active);
         app.edit(opencuts_core::Command::Append(opencuts_core::Clip {
+            track: 0,
             kind: opencuts_core::MediaKind::Video,
             path: std::env::current_exe()?,
             start: 0,

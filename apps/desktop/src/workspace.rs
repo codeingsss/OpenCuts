@@ -304,14 +304,8 @@ impl Editor {
                             && let Some(to) = to
                         {
                             self.edit(Command::Move { index: i, to });
-                            self.monitor.reset(
-                                self.project
-                                    .clips
-                                    .iter()
-                                    .take(to)
-                                    .map(|c| c.end - c.start)
-                                    .sum(),
-                            );
+                            self.monitor
+                                .reset(self.project.clip_start(to).unwrap_or_default());
                         }
                     }
                 });
@@ -461,14 +455,8 @@ impl Editor {
                     && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::D))
             {
                 self.edit(Command::Duplicate(i));
-                self.monitor.reset(
-                    self.project
-                        .clips
-                        .iter()
-                        .take(i + 1)
-                        .map(|c| c.end - c.start)
-                        .sum(),
-                );
+                self.monitor
+                    .reset(self.project.clip_start(i + 1).unwrap_or_default());
             }
             if symbol(ui, "trash", "삭제   Delete", enabled)
                 || enabled && keys && ui.input(|i| i.key_pressed(egui::Key::Delete))
@@ -496,14 +484,8 @@ impl Editor {
             };
             self.edit(cmd);
             if let Some(to) = to {
-                self.monitor.reset(
-                    self.project
-                        .clips
-                        .iter()
-                        .take(to)
-                        .map(|v| v.end - v.start)
-                        .sum(),
-                );
+                self.monitor
+                    .reset(self.project.clip_start(to).unwrap_or_default());
             }
         }
     }

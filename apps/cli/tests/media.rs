@@ -206,3 +206,68 @@ fn image_and_audio_only_media() -> Result<()> {
     assert!(encoded.duration.abs_diff(1_000_000_000) < 40_000_000);
     Ok(())
 }
+
+#[test]
+#[ignore = "Requires installed FFmpeg tools and software encoders"]
+fn independent_video_lanes_composite_by_track_order() -> Result<()> {
+    let tools = Tools::discover()?;
+    let dir = tempfile::tempdir()?;
+    let source = |name: &str, color: &str| -> Result<opencuts_core::Clip> {
+        let path = dir.path().join(name);
+        let status = Process::new(tools.0.join("ffmpeg"))
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg(format!("color=c={color}:s=320x180:r=30:d=2"))
+            .args(["-an", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(&path)
+            .status()?;
+        ensure!(status.success(), "Video fixture failed");
+        tools.probe(&path)
+    };
+    let lower = source("lower-blue.mp4", "blue")?;
+    let upper = source("upper-red.mp4", "red")?;
+    let project = Project::default()
+        .apply(Command::Append(lower))?
+        .apply(Command::Append(upper))?
+        .apply(Command::AssignTrack { index: 1, track: 1 })?;
+    assert_eq!(project.duration(), 2_000_000_000);
+    let preview = receive(tools.preview(&project, true)?)?;
+    assert_eq!(preview.len(), 1);
+    assert!(
+        preview[0][0] > preview[0][2],
+        "V2 red clip should cover V1 blue"
+    );
+
+    let rendered = dir.path().join("composite.mp4");
+    tools.render(
+        &project,
+        &opencuts_media::Settings {
+            width: 320,
+            height: 180,
+            ..Default::default()
+        },
+        &rendered,
+    )?;
+    let sample = |at: &str| -> Result<Vec<u8>> {
+        let out = Process::new(tools.0.join("ffmpeg"))
+            .args(["-v", "error", "-ss", at, "-i"])
+            .arg(&rendered)
+            .args([
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "pipe:1",
+            ])
+            .output()?;
+        ensure!(out.status.success(), "Cannot sample rendered frame");
+        Ok(out.stdout)
+    };
+    let upper_frame = sample("0.5")?;
+    assert!(
+        upper_frame[0] > upper_frame[2],
+        "V2 must be composited above V1"
+    );
+    Ok(())
+}
