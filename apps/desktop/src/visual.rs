@@ -40,6 +40,7 @@ impl Editor {
                 "create" => self.new_form(),
                 "export" => self.output.open = true,
                 "audio" => self.tab = 1,
+                "shortcuts" => self.shortcuts_open = true,
                 _ => {}
             }
         }

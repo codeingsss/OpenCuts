@@ -1,3 +1,4 @@
+use crate::shortcuts::{Action, Shortcuts};
 use anyhow::{Context, Result, ensure};
 use eframe::egui;
 use opencuts_core::Project;
@@ -221,7 +222,13 @@ impl Monitor {
             }
         }
     }
-    pub fn show(&mut self, ui: &mut egui::Ui, p: &Project, selected: &mut usize) {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Project,
+        selected: &mut usize,
+        shortcuts: &Shortcuts,
+    ) {
         use crate::skin::*;
         ui.horizontal(|ui| {
             title(ui, "미리보기");
@@ -317,22 +324,41 @@ impl Monitor {
                 muted(ui, format!("/  {}", clock(duration)));
             }
             ui.add_space((center - ui.next_widget_position().x - 52.).max(0.));
-            let prev = symbol(ui, "back", "이전 프레임  ←", duration > 0);
+            let prev = symbol(
+                ui,
+                "back",
+                &format!(
+                    "이전 프레임  {}",
+                    shortcuts.binding(Action::PreviousFrame).display()
+                ),
+                duration > 0,
+            );
             if symbol(
                 ui,
                 if self.playing { "pause" } else { "play" },
-                "재생 / 일시 정지   Space",
+                &format!(
+                    "재생 / 일시 정지   {}",
+                    shortcuts.binding(Action::PlayPause).display()
+                ),
                 duration > 0,
-            ) || keys && ui.input(|i| i.key_pressed(egui::Key::Space))
+            ) || keys && ui.input(|i| shortcuts.matches(Action::PlayPause, i))
             {
                 self.toggle(duration);
             }
-            let next = symbol(ui, "next", "다음 프레임  →", duration > 0);
-            for (clicked, key, forward) in [
-                (prev, egui::Key::ArrowLeft, false),
-                (next, egui::Key::ArrowRight, true),
+            let next = symbol(
+                ui,
+                "next",
+                &format!(
+                    "다음 프레임  {}",
+                    shortcuts.binding(Action::NextFrame).display()
+                ),
+                duration > 0,
+            );
+            for (clicked, action, forward) in [
+                (prev, Action::PreviousFrame, false),
+                (next, Action::NextFrame, true),
             ] {
-                if clicked || keys && ui.input(|i| i.key_pressed(key)) {
+                if clicked || keys && ui.input(|i| shortcuts.matches(action, i)) {
                     let frame = (self.position as u128 * RATE as u128 / 1_000_000_000) as u64;
                     let step = if forward {
                         frame + 1
@@ -381,7 +407,9 @@ impl Monitor {
                 }
             }
         });
-        if let Some((i, _)) = p.locate(self.position) {
+        if self.playing
+            && let Some((i, _)) = p.locate(self.position)
+        {
             *selected = i;
         }
         if !self.error.is_empty() {

@@ -32,6 +32,9 @@ impl Default for Adjust {
 /// Half-open video interval with an absolute local source.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Clip {
+    /// Explicit timeline start. Missing fields retain the original lane-local sequential layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline_start: Option<u64>,
     /// Zero-based timeline lane. Version 1 projects without this field use V1.
     #[serde(default)]
     pub track: u8,
@@ -107,6 +110,12 @@ pub enum Command {
         index: usize,
         track: u8,
     },
+    /// Place a clip at an absolute time on a video lane.
+    Place {
+        index: usize,
+        track: u8,
+        start: u64,
+    },
     /// Move a clip to a final index, closing the old gap and inserting at the destination.
     Move {
         index: usize,
@@ -123,6 +132,7 @@ pub enum Command {
         index: usize,
         start: u64,
         end: u64,
+        timeline_start: u64,
     },
     Split {
         index: usize,
@@ -158,30 +168,41 @@ impl Project {
                 "Invalid audio stream adjustment"
             );
             let total = totals.entry(c.track).or_default();
-            *total = total
-                .checked_add(c.end - c.start)
-                .ok_or_else(|| anyhow::anyhow!("Sequence too long"))?;
+            let start = c.timeline_start.unwrap_or(*total);
+            *total = (*total).max(
+                start
+                    .checked_add(c.end - c.start)
+                    .ok_or_else(|| anyhow::anyhow!("Sequence too long"))?,
+            );
         }
         Ok(())
     }
     /// Total duration in nanoseconds of a validated project.
     pub fn duration(&self) -> u64 {
+        self.clips
+            .iter()
+            .zip(self.clip_starts())
+            .map(|(clip, start)| start.saturating_add(clip.end - clip.start))
+            .max()
+            .unwrap_or_default()
+    }
+    /// Compute absolute starts in one pass. Useful to paint or render large timelines.
+    pub fn clip_starts(&self) -> Vec<u64> {
         let mut ends = HashMap::<u8, u64>::new();
-        for clip in &self.clips {
-            *ends.entry(clip.track).or_default() += clip.end - clip.start;
-        }
-        ends.values().copied().max().unwrap_or_default()
+        self.clips
+            .iter()
+            .map(|clip| {
+                let end = ends.entry(clip.track).or_default();
+                let start = clip.timeline_start.unwrap_or(*end);
+                *end = (*end).max(start.saturating_add(clip.end.saturating_sub(clip.start)));
+                start
+            })
+            .collect()
     }
     /// Start time of a clip in its lane's sequential order, in nanoseconds.
     pub fn clip_start(&self, index: usize) -> Option<u64> {
-        let clip = self.clips.get(index)?;
-        Some(
-            self.clips[..index]
-                .iter()
-                .filter(|previous| previous.track == clip.track)
-                .map(|previous| previous.end - previous.start)
-                .sum(),
-        )
+        self.clips.get(index)?;
+        self.clip_starts().get(index).copied()
     }
     /// Number of lanes needed to display the highest assigned track.
     pub fn track_count(&self) -> usize {
@@ -194,9 +215,10 @@ impl Project {
     /// Map timeline nanoseconds to a clip index and absolute source nanoseconds.
     /// An exact edit boundary belongs to the clip on its right.
     pub fn locate(&self, time: u64) -> Option<(usize, u64)> {
+        let starts = self.clip_starts();
         let mut found: Option<(usize, u64)> = None;
         for (i, c) in self.clips.iter().enumerate() {
-            let start = self.clip_start(i)?;
+            let start = starts[i];
             let len = c.end - c.start;
             if time >= start
                 && time < start + len
@@ -213,17 +235,18 @@ impl Project {
         self.validate()?;
         ensure!(start < end, "End must be after start");
         let mut result = Project::default();
-        let mut cursors = HashMap::<u8, u64>::new();
-        for clip in &self.clips {
-            let cursor = cursors.entry(clip.track).or_default();
-            let limit = *cursor + (clip.end - clip.start);
-            if start < limit && end > *cursor {
+        let starts = self.clip_starts();
+        for (index, clip) in self.clips.iter().enumerate() {
+            let timeline_start = starts[index];
+            let limit = timeline_start + (clip.end - clip.start);
+            if start < limit && end > timeline_start {
                 let mut trimmed = clip.clone();
-                trimmed.start = clip.start + (start.max(*cursor) - *cursor);
-                trimmed.end = clip.start + (end.min(limit) - *cursor);
+                let visible_start = start.max(timeline_start);
+                trimmed.start = clip.start + visible_start - timeline_start;
+                trimmed.end = clip.start + end.min(limit) - timeline_start;
+                trimmed.timeline_start = Some(visible_start - start);
                 result.clips.push(trimmed);
             }
-            *cursor = limit;
         }
         ensure!(
             end <= self.duration(),
@@ -235,6 +258,7 @@ impl Project {
     /// Return a validated snapshot. Failed edits leave the caller's state intact.
     pub fn apply(&self, cmd: Command) -> Result<Self> {
         let mut next = self.clone();
+        let positions = self.clip_starts();
         let clips = &mut next.clips;
         match cmd {
             Command::AudioAdjust {
@@ -260,6 +284,18 @@ impl Project {
                     .ok_or_else(|| anyhow::anyhow!("Missing clip"))?
                     .track = track;
             }
+            Command::Place {
+                index,
+                track,
+                start,
+            } => {
+                ensure!(track < 8, "Timeline supports tracks V1 through V8");
+                let clip = clips
+                    .get_mut(index)
+                    .ok_or_else(|| anyhow::anyhow!("Missing clip"))?;
+                clip.track = track;
+                clip.timeline_start = Some(start);
+            }
             Command::Adjust { index, value } => {
                 let c = clips
                     .get_mut(index)
@@ -274,7 +310,14 @@ impl Project {
             }
             Command::Duplicate(i) => {
                 ensure!(i < clips.len(), "Missing clip");
-                clips.insert(i + 1, clips[i].clone());
+                let mut duplicate = clips[i].clone();
+                duplicate.timeline_start = Some(
+                    self.clip_start(i)
+                        .ok_or_else(|| anyhow::anyhow!("Missing clip position"))?
+                        .checked_add(duplicate.end - duplicate.start)
+                        .ok_or_else(|| anyhow::anyhow!("Sequence too long"))?,
+                );
+                clips.insert(i + 1, duplicate);
             }
             Command::Relink { index, source } => {
                 let old = clips
@@ -291,10 +334,12 @@ impl Project {
                     let adjust = c.adjust;
                     let audio_edits = c.audio_edits.clone();
                     let track = c.track;
+                    let timeline_start = c.timeline_start;
                     *c = source.clone();
                     c.adjust = adjust;
                     c.audio_edits = audio_edits.into_iter().take(c.audio.len()).collect();
                     c.track = track;
+                    c.timeline_start = timeline_start;
                     c.start = start;
                     c.end = end;
                 }
@@ -303,18 +348,38 @@ impl Project {
                 ensure!(i < clips.len(), "Missing clip");
                 clips.remove(i);
             }
-            Command::Trim { index, start, end } => {
+            Command::Trim {
+                index,
+                start,
+                end,
+                timeline_start,
+            } => {
+                let track = clips
+                    .get(index)
+                    .ok_or_else(|| anyhow::anyhow!("Missing clip"))?
+                    .track;
+                for (position, clip) in clips.iter_mut().enumerate() {
+                    if clip.track == track && clip.timeline_start.is_none() {
+                        clip.timeline_start = Some(positions[position]);
+                    }
+                }
                 let c = clips
                     .get_mut(index)
                     .ok_or_else(|| anyhow::anyhow!("Missing clip"))?;
                 c.start = start;
                 c.end = end;
+                c.timeline_start = Some(timeline_start);
             }
             Command::Split { index, at } => {
+                let position = self
+                    .clip_start(index)
+                    .ok_or_else(|| anyhow::anyhow!("Missing clip"))?;
                 let c = clips
                     .get_mut(index)
                     .ok_or_else(|| anyhow::anyhow!("Missing clip"))?;
+                ensure!(c.start < at && at < c.end, "Split must be inside the clip");
                 let mut right = c.clone();
+                right.timeline_start = Some(position + (at - c.start));
                 right.start = at;
                 c.end = at;
                 clips.insert(index + 1, right);
@@ -389,6 +454,7 @@ mod tests {
     #[test]
     fn split_preserves_range() -> Result<()> {
         let p = Project::default().apply(Command::Append(Clip {
+            timeline_start: None,
             track: 0,
             kind: MediaKind::Video,
             path: std::env::current_exe()?,
@@ -414,7 +480,9 @@ mod tests {
         let moved = q.apply(Command::Move { index: 1, to: 0 })?;
         assert_eq!(moved.clips[0], q.clips[1]);
         let copied = moved.apply(Command::Duplicate(0))?;
-        assert_eq!(copied.clips[1], copied.clips[0]);
+        assert_eq!(copied.clips[1].start, copied.clips[0].start);
+        assert_eq!(copied.clips[1].end, copied.clips[0].end);
+        assert_eq!(copied.clip_start(1), Some(10));
         let mut source = q.clips[0].clone();
         source.path = source.path.with_extension("new");
         let linked = q.apply(Command::Relink {
@@ -432,6 +500,7 @@ mod tests {
     #[test]
     fn independent_video_lanes_overlap_and_slice_together() -> Result<()> {
         let clip = |track, len| Clip {
+            timeline_start: None,
             track,
             kind: MediaKind::Video,
             path: std::env::current_exe().expect("test executable path"),
@@ -460,6 +529,84 @@ mod tests {
         );
         assert_eq!(slice.clips[1].start, 1_000_000_000);
         assert_eq!(slice.locate(0), Some((1, 1_000_000_000)));
+        Ok(())
+    }
+
+    #[test]
+    fn positioned_clips_keep_gaps_and_old_projects_stay_sequential() -> Result<()> {
+        let make = |timeline_start| Clip {
+            timeline_start,
+            track: 0,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable path"),
+            start: 0,
+            end: 2_000_000_000,
+            duration: 2_000_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        let project = Project::default()
+            .apply(Command::Append(make(None)))?
+            .apply(Command::Append(make(Some(5_000_000_000))))?;
+        assert_eq!(project.clip_start(0), Some(0));
+        assert_eq!(project.clip_start(1), Some(5_000_000_000));
+        assert_eq!(project.duration(), 7_000_000_000);
+        assert_eq!(project.locate(3_000_000_000), None);
+        assert_eq!(project.locate(5_500_000_000), Some((1, 500_000_000)));
+        let saved = serde_json::to_vec(&project)?;
+        let reopened: Project = serde_json::from_slice(&saved)?;
+        assert_eq!(reopened, project);
+        let slice = project.interval(1_000_000_000, 6_000_000_000)?;
+        assert_eq!(slice.duration(), 5_000_000_000);
+        assert_eq!(slice.clip_start(0), Some(0));
+        assert_eq!(slice.clip_start(1), Some(4_000_000_000));
+        let split = project.apply(Command::Split {
+            index: 0,
+            at: 1_000_000_000,
+        })?;
+        assert_eq!(split.clip_start(0), Some(0));
+        assert_eq!(split.clip_start(2), Some(5_000_000_000));
+        let duplicate = project.apply(Command::Duplicate(0))?;
+        assert_eq!(duplicate.clip_start(1), Some(2_000_000_000));
+        Ok(())
+    }
+
+    #[test]
+    fn trims_keep_other_clips_at_their_original_positions() -> Result<()> {
+        let make = || Clip {
+            timeline_start: None,
+            track: 0,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable path"),
+            start: 0,
+            end: 2_000_000_000,
+            duration: 2_000_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        let project = Project::default()
+            .apply(Command::Append(make()))?
+            .apply(Command::Append(make()))?;
+        let trimmed = project.apply(Command::Trim {
+            index: 0,
+            start: 0,
+            end: 1_500_000_000,
+            timeline_start: 0,
+        })?;
+        assert_eq!(trimmed.clip_start(1), Some(2_000_000_000));
+        assert_eq!(trimmed.locate(1_750_000_000), None);
+        let moved_in = project.apply(Command::Trim {
+            index: 0,
+            start: 500_000_000,
+            end: 2_000_000_000,
+            timeline_start: 500_000_000,
+        })?;
+        assert_eq!(moved_in.clip_start(0), Some(500_000_000));
+        assert_eq!(moved_in.clip_start(1), Some(2_000_000_000));
         Ok(())
     }
 }

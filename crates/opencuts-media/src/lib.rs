@@ -139,6 +139,7 @@ impl Tools {
             })
             .context("Unknown media codec")?;
         Ok(Clip {
+            timeline_start: None,
             track: 0,
             kind,
             adjust: Default::default(),

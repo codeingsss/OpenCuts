@@ -1,0 +1,371 @@
+use eframe::egui::{self, Key};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::PathBuf};
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Save,
+    Open,
+    Import,
+    Export,
+    Undo,
+    Redo,
+    Split,
+    Duplicate,
+    Delete,
+    PlayPause,
+    PreviousFrame,
+    NextFrame,
+    FocusPreview,
+    Escape,
+    TimelineStart,
+    TimelineEnd,
+    TimelineFit,
+    TimelineZoomIn,
+    TimelineZoomOut,
+    ToggleSnap,
+}
+
+impl Action {
+    pub const ALL: [Self; 20] = [
+        Self::Save,
+        Self::Open,
+        Self::Import,
+        Self::Export,
+        Self::Undo,
+        Self::Redo,
+        Self::Split,
+        Self::Duplicate,
+        Self::Delete,
+        Self::PlayPause,
+        Self::PreviousFrame,
+        Self::NextFrame,
+        Self::FocusPreview,
+        Self::Escape,
+        Self::TimelineStart,
+        Self::TimelineEnd,
+        Self::TimelineFit,
+        Self::TimelineZoomIn,
+        Self::TimelineZoomOut,
+        Self::ToggleSnap,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Save => "프로젝트 저장",
+            Self::Open => "프로젝트 열기",
+            Self::Import => "미디어 가져오기",
+            Self::Export => "내보내기 패널",
+            Self::Undo => "실행 취소",
+            Self::Redo => "다시 실행",
+            Self::Split => "재생 헤드에서 분할",
+            Self::Duplicate => "선택 클립 복제",
+            Self::Delete => "선택 클립 삭제",
+            Self::PlayPause => "재생 / 일시 정지",
+            Self::PreviousFrame => "이전 프레임",
+            Self::NextFrame => "다음 프레임",
+            Self::FocusPreview => "미리보기 집중",
+            Self::Escape => "집중 모드 나가기",
+            Self::TimelineStart => "타임라인 처음으로",
+            Self::TimelineEnd => "타임라인 끝으로",
+            Self::TimelineFit => "타임라인 전체 맞춤",
+            Self::TimelineZoomIn => "타임라인 확대",
+            Self::TimelineZoomOut => "타임라인 축소",
+            Self::ToggleSnap => "타임라인 스냅 전환",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Binding {
+    pub key: String,
+    pub command: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+impl Binding {
+    fn new(key: &str, command: bool) -> Self {
+        Self {
+            key: key.into(),
+            command,
+            shift: false,
+            alt: false,
+        }
+    }
+
+    fn from_event(key: Key, modifiers: egui::Modifiers) -> Self {
+        Self {
+            key: format!("{key:?}"),
+            command: modifiers.command,
+            shift: modifiers.shift,
+            alt: modifiers.alt,
+        }
+    }
+
+    pub fn display(&self) -> String {
+        let mut parts = Vec::new();
+        if self.command {
+            parts.push(if cfg!(target_os = "macos") {
+                "⌘"
+            } else {
+                "Ctrl"
+            });
+        }
+        if self.shift {
+            parts.push("Shift");
+        }
+        if self.alt {
+            parts.push("Alt");
+        }
+        parts.push(self.key.as_str());
+        parts.join("+")
+    }
+
+    fn matches(&self, input: &egui::InputState) -> bool {
+        let Some(key) = parse_key(&self.key) else {
+            return false;
+        };
+        input.key_pressed(key)
+            && input.modifiers.command == self.command
+            && input.modifiers.shift == self.shift
+            && input.modifiers.alt == self.alt
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shortcuts {
+    bindings: BTreeMap<Action, Binding>,
+    #[serde(skip)]
+    capturing: Option<Action>,
+    #[serde(skip)]
+    error: String,
+}
+
+impl Default for Shortcuts {
+    fn default() -> Self {
+        use Action::*;
+        Self {
+            bindings: BTreeMap::from([
+                (Save, Binding::new("S", true)),
+                (Open, Binding::new("O", true)),
+                (Import, Binding::new("I", true)),
+                (Export, Binding::new("E", true)),
+                (Undo, Binding::new("Z", true)),
+                (Redo, Binding::new("Y", true)),
+                (Split, Binding::new("B", true)),
+                (Duplicate, Binding::new("D", true)),
+                (Delete, Binding::new("Delete", false)),
+                (PlayPause, Binding::new("Space", false)),
+                (PreviousFrame, Binding::new("ArrowLeft", false)),
+                (NextFrame, Binding::new("ArrowRight", false)),
+                (FocusPreview, Binding::new("F", false)),
+                (Escape, Binding::new("Escape", false)),
+                (TimelineStart, Binding::new("Home", false)),
+                (TimelineEnd, Binding::new("End", false)),
+                (TimelineFit, Binding::new("0", true)),
+                (TimelineZoomIn, Binding::new("Plus", true)),
+                (TimelineZoomOut, Binding::new("Minus", true)),
+                (ToggleSnap, Binding::new("N", false)),
+            ]),
+            capturing: None,
+            error: String::new(),
+        }
+    }
+}
+
+impl Shortcuts {
+    pub fn load() -> Self {
+        let mut shortcuts: Self = std::fs::read(path())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let defaults = Self::default();
+        for action in Action::ALL {
+            shortcuts
+                .bindings
+                .entry(action)
+                .or_insert_with(|| defaults.binding(action).clone());
+        }
+        shortcuts
+    }
+
+    pub fn save(&self) -> anyhow::Result<()> {
+        let file = path();
+        std::fs::create_dir_all(
+            file.parent()
+                .ok_or_else(|| anyhow::anyhow!("Missing settings folder"))?,
+        )?;
+        let bytes = serde_json::to_vec_pretty(self)?;
+        let temp = file.with_extension("json.tmp");
+        std::fs::write(&temp, bytes)?;
+        std::fs::rename(temp, file)?;
+        Ok(())
+    }
+
+    pub fn binding(&self, action: Action) -> &Binding {
+        self.bindings
+            .get(&action)
+            .expect("every shortcut action has a default binding")
+    }
+
+    pub fn matches(&self, action: Action, input: &egui::InputState) -> bool {
+        self.capturing.is_none() && self.binding(action).matches(input)
+    }
+
+    pub fn window(&mut self, ctx: &egui::Context, open: &mut bool) {
+        egui::Window::new("단축키 설정")
+            .open(open)
+            .default_width(500.)
+            .show(ctx, |ui| {
+                ui.label(
+                    "기록을 누른 뒤 새 키 조합을 입력하세요. Ctrl, Shift, Alt 조합을 지원합니다.",
+                );
+                ui.separator();
+                egui::Grid::new("shortcut-grid")
+                    .num_columns(3)
+                    .spacing([18., 8.])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for action in Action::ALL {
+                            ui.label(action.label());
+                            if self.capturing == Some(action) {
+                                ui.label("키 입력 대기…");
+                            } else {
+                                ui.monospace(self.binding(action).display());
+                            }
+                            if ui
+                                .button(if self.capturing == Some(action) {
+                                    "취소"
+                                } else {
+                                    "기록"
+                                })
+                                .clicked()
+                            {
+                                self.capturing = (self.capturing != Some(action)).then_some(action);
+                                self.error.clear();
+                            }
+                            ui.end_row();
+                        }
+                    });
+                if !self.error.is_empty() {
+                    ui.colored_label(egui::Color32::LIGHT_RED, &self.error);
+                }
+                let mut conflicts = Vec::new();
+                for (index, action) in Action::ALL.iter().enumerate() {
+                    for other in &Action::ALL[index + 1..] {
+                        if self.binding(*action) == self.binding(*other) {
+                            conflicts.push((*action, *other));
+                        }
+                    }
+                }
+                for (left, right) in conflicts {
+                    ui.colored_label(
+                        egui::Color32::YELLOW,
+                        format!("{} · {} 단축키가 같습니다", left.label(), right.label()),
+                    );
+                }
+                if ui.button("기본값 복원").clicked() {
+                    *self = Self::default();
+                    if let Err(error) = self.save() {
+                        self.error = error.to_string();
+                    }
+                }
+                if let Some(action) = self.capturing
+                    && let Some((key, modifiers)) = ctx.input(|input| {
+                        input.events.iter().find_map(|event| match event {
+                            egui::Event::Key {
+                                key,
+                                pressed: true,
+                                modifiers,
+                                ..
+                            } => Some((*key, *modifiers)),
+                            _ => None,
+                        })
+                    })
+                {
+                    self.bindings
+                        .insert(action, Binding::from_event(key, modifiers));
+                    self.capturing = None;
+                    if let Err(error) = self.save() {
+                        self.error = error.to_string();
+                    }
+                }
+            });
+    }
+}
+
+fn path() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("OpenCuts")
+        .join("shortcuts.json")
+}
+
+fn parse_key(value: &str) -> Option<Key> {
+    Key::from_name(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_and_recorded_key_names_parse() {
+        let shortcuts = Shortcuts::default();
+        assert_eq!(shortcuts.binding(Action::Save).display(), "Ctrl+S");
+        assert_eq!(shortcuts.binding(Action::PlayPause).display(), "Space");
+        assert_eq!(parse_key("ArrowRight"), Some(Key::ArrowRight));
+        assert_eq!(parse_key("F12"), Some(Key::F12));
+        assert_eq!(parse_key("NotAKey"), None);
+        let recorded = Binding::from_event(
+            Key::K,
+            egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(recorded.display(), "Ctrl+K");
+        assert_eq!(parse_key(&recorded.key), Some(Key::K));
+        let serialized = serde_json::to_vec(&shortcuts).unwrap();
+        let restored: Shortcuts = serde_json::from_slice(&serialized).unwrap();
+        for action in Action::ALL {
+            assert_eq!(shortcuts.binding(action), restored.binding(action));
+        }
+    }
+
+    #[test]
+    fn command_and_plain_bindings_match_distinct_input() {
+        let ctx = egui::Context::default();
+        let modifiers = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        let mut shortcuts = Shortcuts::default();
+        shortcuts
+            .bindings
+            .insert(Action::Save, Binding::new("K", true));
+        let input = egui::RawInput {
+            modifiers,
+            events: vec![egui::Event::Key {
+                key: Key::K,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            assert!(ctx.input(|i| shortcuts.matches(Action::Save, i)));
+            assert!(!ctx.input(|i| Binding::new("K", false).matches(i)));
+        });
+    }
+}

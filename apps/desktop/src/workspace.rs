@@ -1,4 +1,4 @@
-use crate::{Editor, Event, bin::name, skin::*};
+use crate::{Editor, Event, bin::name, shortcuts::Action, skin::*};
 use anyhow::ensure;
 use eframe::egui::{self, Align, Button, Layout, RichText, vec2};
 use opencuts_core::{Command, MediaKind};
@@ -64,7 +64,14 @@ impl Editor {
             logo(ui);
             ui.label(RichText::new("OpenCuts").size(18.).strong());
             ui.add_space(6.);
-            if ui.button("열기").clicked()
+            let open_requested = ui
+                .button(format!(
+                    "\u{c5f4}\u{ae30}   {}",
+                    self.shortcuts.binding(Action::Open).display()
+                ))
+                .clicked()
+                || self.shortcut_pressed(&ctx, Action::Open);
+            if open_requested
                 && (!self.dirty
                     || rfd::MessageDialog::new()
                         .set_title("저장하지 않은 편집을 버릴까요?")
@@ -77,9 +84,13 @@ impl Editor {
             {
                 self.launch_project(&ctx, path);
             }
-            if ui.button("저장").clicked()
-                || !self.output.open
-                    && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::S))
+            if ui
+                .button(format!(
+                    "\u{c800}\u{c7a5}   {}",
+                    self.shortcuts.binding(Action::Save).display()
+                ))
+                .clicked()
+                || !self.output.open && self.shortcut_pressed(&ctx, Action::Save)
             {
                 self.save_current(&ctx);
             }
@@ -115,13 +126,21 @@ impl Editor {
                 if ui
                     .add_enabled(
                         !self.project.clips.is_empty(),
-                        primary("  내보내기  ↑  ").min_size(vec2(109., 32.)),
+                        primary(&format!(
+                            "\u{b0b4}\u{bcf4}\u{b0b4}\u{ae30}  {}",
+                            self.shortcuts.binding(Action::Export).display()
+                        ))
+                        .min_size(vec2(126., 32.)),
                     )
                     .clicked()
                 {
                     self.output.open = true;
                 }
                 ui.menu_button("작업 공간", |ui| {
+                    if ui.button("단축키 설정…").clicked() {
+                        self.shortcuts_open = true;
+                        ui.close_menu();
+                    }
                     if ui.selectable_label(!self.hide_bin, "미디어 패널").clicked() {
                         self.hide_bin = !self.hide_bin;
                     }
@@ -132,7 +151,13 @@ impl Editor {
                         self.hide_inspector = !self.hide_inspector;
                     }
                     if ui
-                        .selectable_label(self.focus_mode, "미리보기 집중 모드   F")
+                        .selectable_label(
+                            self.focus_mode,
+                            format!(
+                                "미리보기 집중 모드   {}",
+                                self.shortcuts.binding(Action::FocusPreview).display()
+                            ),
+                        )
                         .clicked()
                     {
                         self.focus_mode = !self.focus_mode;
@@ -281,6 +306,7 @@ impl Editor {
                             index: i,
                             start: (a * 1e9).round() as u64,
                             end: (b * 1e9).round() as u64,
+                            timeline_start: self.project.clip_start(i).unwrap_or_default(),
                         });
                     }
                     muted(ui, "길이");
@@ -424,18 +450,28 @@ impl Editor {
     fn transport(&mut self, ui: &mut egui::Ui) {
         let enabled = !self.project.clips.is_empty();
         let keys = !ui.ctx().wants_keyboard_input() && ui.is_enabled() && !self.output.open;
-        if keys && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Z)) {
+        if keys && ui.input(|i| self.shortcuts.matches(Action::Undo, i)) {
             self.history(false);
         }
-        if keys && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Y)) {
+        if keys && ui.input(|i| self.shortcuts.matches(Action::Redo, i)) {
             self.history(true);
         }
         ui.horizontal(|ui| {
             title(ui, "타임라인");
-            if symbol(ui, "undo", "실행 취소", !self.undo.is_empty()) {
+            if symbol(
+                ui,
+                "undo",
+                &format!("Undo   {}", self.shortcuts.binding(Action::Undo).display()),
+                !self.undo.is_empty(),
+            ) {
                 self.history(false);
             }
-            if symbol(ui, "redo", "다시 실행", !self.redo.is_empty()) {
+            if symbol(
+                ui,
+                "redo",
+                &format!("Redo   {}", self.shortcuts.binding(Action::Redo).display()),
+                !self.redo.is_empty(),
+            ) {
                 self.history(true);
             }
             ui.separator();
@@ -443,30 +479,49 @@ impl Editor {
                 .project
                 .locate(self.monitor.position)
                 .is_some_and(|(i, t)| t > self.project.clips[i].start);
-            if symbol(ui, "cut", "분할   Ctrl+B", cut)
-                || keys && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::B))
+            if symbol(
+                ui,
+                "cut",
+                &format!(
+                    "Split   {}",
+                    self.shortcuts.binding(Action::Split).display()
+                ),
+                cut,
+            ) || keys && ui.input(|i| self.shortcuts.matches(Action::Split, i))
             {
                 self.split();
             }
             let i = self.selected;
-            if symbol(ui, "copy", "복제   Ctrl+D", enabled)
-                || enabled
-                    && keys
-                    && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::D))
+            if symbol(
+                ui,
+                "copy",
+                &format!(
+                    "Duplicate   {}",
+                    self.shortcuts.binding(Action::Duplicate).display()
+                ),
+                enabled,
+            ) || enabled && keys && ui.input(|i| self.shortcuts.matches(Action::Duplicate, i))
             {
                 self.edit(Command::Duplicate(i));
                 self.monitor
                     .reset(self.project.clip_start(i + 1).unwrap_or_default());
             }
-            if symbol(ui, "trash", "삭제   Delete", enabled)
-                || enabled && keys && ui.input(|i| i.key_pressed(egui::Key::Delete))
+            if symbol(
+                ui,
+                "trash",
+                &format!(
+                    "Delete   {}",
+                    self.shortcuts.binding(Action::Delete).display()
+                ),
+                enabled,
+            ) || enabled && keys && ui.input(|i| self.shortcuts.matches(Action::Delete, i))
             {
                 self.edit(Command::Remove(i));
             }
             ui.separator();
             muted(ui, format!("클립 {}개", self.project.clips.len()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                self.lane.controls(ui);
+                self.lane.controls(ui, &self.shortcuts);
             });
         });
         ui.separator();
@@ -492,11 +547,23 @@ impl Editor {
     pub fn workspace(&mut self, ctx: &egui::Context) {
         self.media.update(ctx);
         let busy = self.pending.is_some() || self.output.open;
+        if !busy && self.shortcut_pressed(ctx, Action::Import) {
+            self.pick(ctx);
+        }
+        if !busy && !self.project.clips.is_empty() && self.shortcut_pressed(ctx, Action::Export) {
+            self.output.open = true;
+        }
         if !busy && !ctx.wants_keyboard_input() {
-            if ctx.input(|i| i.key_pressed(egui::Key::F)) {
+            if self.shortcut_pressed(ctx, Action::TimelineStart) {
+                self.monitor.seek(0);
+            }
+            if self.shortcut_pressed(ctx, Action::TimelineEnd) {
+                self.monitor.seek(self.project.duration().saturating_sub(1));
+            }
+            if self.shortcut_pressed(ctx, Action::FocusPreview) {
                 self.focus_mode = !self.focus_mode;
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.shortcut_pressed(ctx, Action::Escape) {
                 self.focus_mode = false;
             }
         }
@@ -522,6 +589,9 @@ impl Editor {
             .show(ctx, |ui| {
                 ui.add_enabled_ui(!busy, |ui| self.top(ui));
             });
+        if self.shortcuts_open {
+            self.shortcuts.window(ctx, &mut self.shortcuts_open);
+        }
         egui::TopBottomPanel::bottom("status")
             .exact_height(29.)
             .frame(
@@ -562,7 +632,8 @@ impl Editor {
                 .frame(card().outer_margin(6))
                 .show(ctx, |ui| {
                     ui.add_enabled_ui(!busy, |ui| {
-                        self.monitor.show(ui, &self.project, &mut self.selected)
+                        self.monitor
+                            .show(ui, &self.project, &mut self.selected, &self.shortcuts)
                     });
                 });
             return;
@@ -621,7 +692,8 @@ impl Editor {
             .frame(card().outer_margin(egui::Margin::symmetric(0, 3)))
             .show(ctx, |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
-                    self.monitor.show(ui, &self.project, &mut self.selected)
+                    self.monitor
+                        .show(ui, &self.project, &mut self.selected, &self.shortcuts)
                 });
             });
     }

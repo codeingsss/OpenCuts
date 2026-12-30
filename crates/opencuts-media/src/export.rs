@@ -103,9 +103,12 @@ impl Tools {
         let mut audio_labels = vec![vec![String::new(); p.clips.len()]; audio.len()];
         let convert = color_filter(s);
         let (w, h) = (s.width, s.height);
+        let starts = p.clip_starts();
         for (i, c) in p.clips.iter().enumerate() {
             ensure!(c.path.is_file(), "Missing media: {}", c.path.display());
             let len = format!("{:.9}", (c.end - c.start) as f64 / 1e9);
+            let start = starts[i];
+            let start_seconds = format!("{:.9}", start as f64 / 1e9);
             if c.kind == MediaKind::Image {
                 cmd.args(["-loop", "1", "-framerate", &s.fps]);
             }
@@ -127,17 +130,16 @@ impl Tools {
             if video {
                 if c.kind == MediaKind::Audio {
                     graph.push_str(&format!(
-                        "color=c=black@0:s={w}x{h}:r={}:d={len},format=rgba,setsar=1[v{i}];",
+                        "color=c=black@0:s={w}x{h}:r={}:d={len},format=rgba,setsar=1,setpts=PTS-STARTPTS+{start_seconds}/TB[v{i}];",
                         s.fps
                     ));
                 } else {
                     let transform = geometry(c.adjust, w, h);
-                    graph.push_str(&format!("[{i}:V:0]setpts=PTS-STARTPTS,{convert}format=rgba,scale={w}:{h}:force_original_aspect_ratio=decrease:reset_sar=1,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1{transform},setsar=1,tpad=stop_mode=clone:stop_duration={len},trim=duration={len},setpts=PTS-STARTPTS[v{i}];"));
+                    graph.push_str(&format!("[{i}:V:0]setpts=PTS-STARTPTS,{convert}format=rgba,scale={w}:{h}:force_original_aspect_ratio=decrease:reset_sar=1,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1{transform},setsar=1,tpad=stop_mode=clone:stop_duration={len},trim=duration={len},setpts=PTS-STARTPTS+{start_seconds}/TB[v{i}];"));
                 }
             }
             for (slot, track) in audio.iter().enumerate() {
                 let hz = s.sample_rate;
-                let start = p.clip_start(i).context("Clip has no timeline position")?;
                 let delay = start / 1_000_000;
                 let total = p.duration() as f64 / 1e9;
                 let label = format!("a{i}_{slot}");
@@ -188,8 +190,17 @@ impl Tools {
                     ));
                     continue;
                 }
-                let refs = clips.iter().map(|i| format!("[v{i}]")).collect::<String>();
-                graph.push_str(&format!("{refs}concat=n={}:v=1:a=0, tpad=stop_mode=add:stop_duration={total:.9}:color=black@0,trim=duration={total:.9},setpts=PTS-STARTPTS[vtrack{track}];",clips.len()));
+                let mut base = format!("vtrackbase{track}");
+                graph.push_str(&format!(
+                    "color=c=black@0:s={w}x{h}:r={}:d={total:.9},format=rgba[{base}];",
+                    s.fps
+                ));
+                for (slot, index) in clips.iter().enumerate() {
+                    let next = format!("vtrack{track}_{slot}");
+                    graph.push_str(&format!("[{base}][v{index}]overlay=shortest=0:eof_action=pass:repeatlast=0:format=auto[{next}];"));
+                    base = next;
+                }
+                graph.push_str(&format!("[{base}]null[vtrack{track}];"));
             }
             graph.push_str(&format!(
                 "color=c=black@0:s={w}x{h}:r={}:d={total:.9},format=rgba[vbase];",

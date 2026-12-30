@@ -19,7 +19,26 @@ fn receive(pipe: Pipe) -> Result<Vec<Vec<u8>>> {
 fn project_round_trip() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("test.ocproject");
-    let p = Project::default();
+    let clip = opencuts_core::Clip {
+        timeline_start: None,
+        track: 0,
+        kind: opencuts_core::MediaKind::Video,
+        path: std::env::current_exe()?,
+        start: 0,
+        end: 1_000_000_000,
+        duration: 1_000_000_000,
+        codec: "fixture".into(),
+        audio: vec![],
+        audio_edits: vec![],
+        adjust: Default::default(),
+    };
+    let p = Project::default()
+        .apply(Command::Append(clip))?
+        .apply(Command::Place {
+            index: 0,
+            track: 2,
+            start: 2_000_000_000,
+        })?;
     save(&p, &path)?;
     assert!(save(&p, &path).is_err());
     assert_eq!(load(&path)?, p);
@@ -73,6 +92,7 @@ fn render_sequence() -> Result<()> {
             index: 0,
             start: 200_000_000,
             end: 1_800_000_000,
+            timeline_start: 0,
         })?
         .apply(Command::Split {
             index: 0,
@@ -182,12 +202,20 @@ fn image_and_audio_only_media() -> Result<()> {
     assert_eq!(clip.kind, opencuts_core::MediaKind::Audio);
     assert_eq!(clip.audio.len(), 1);
     assert!(clip.duration.abs_diff(1_000_000_000) < 10_000_000);
-    let audio_project = Project::default().apply(Command::Append(clip))?;
+    let audio_project = Project::default()
+        .apply(Command::Append(clip))?
+        .apply(Command::Place {
+            index: 0,
+            track: 0,
+            start: 500_000_000,
+        })?;
+    assert_eq!(audio_project.duration(), 1_500_000_000);
     let black = receive(tools.preview(&audio_project, true)?)?;
     assert_eq!(black.len(), 1);
     assert!(black[0].chunks_exact(3).all(|px| px.iter().all(|v| *v < 8)));
     let pcm = receive(tools.monitor(&audio_project, 0)?)?.concat();
-    assert_eq!(pcm.len(), 48000 * 4);
+    assert_eq!(pcm.len(), 72000 * 4);
+    assert!(pcm[..48000 * 4 / 2].iter().all(|sample| *sample == 0));
     assert!(pcm.iter().any(|sample| *sample != 0));
 
     let rendered = dir.path().join("audio-with-black-video.mp4");
@@ -203,7 +231,7 @@ fn image_and_audio_only_media() -> Result<()> {
     let encoded = tools.probe(&rendered)?;
     assert_eq!(encoded.kind, opencuts_core::MediaKind::Video);
     assert_eq!(encoded.audio.len(), 1);
-    assert!(encoded.duration.abs_diff(1_000_000_000) < 40_000_000);
+    assert!(encoded.duration.abs_diff(1_500_000_000) < 40_000_000);
     Ok(())
 }
 
@@ -212,29 +240,39 @@ fn image_and_audio_only_media() -> Result<()> {
 fn independent_video_lanes_composite_by_track_order() -> Result<()> {
     let tools = Tools::discover()?;
     let dir = tempfile::tempdir()?;
-    let source = |name: &str, color: &str| -> Result<opencuts_core::Clip> {
+    let source = |name: &str, color: &str, duration: &str| -> Result<opencuts_core::Clip> {
         let path = dir.path().join(name);
         let status = Process::new(tools.0.join("ffmpeg"))
             .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
-            .arg(format!("color=c={color}:s=320x180:r=30:d=2"))
+            .arg(format!("color=c={color}:s=320x180:r=30:d={duration}"))
             .args(["-an", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
             .arg(&path)
             .status()?;
         ensure!(status.success(), "Video fixture failed");
         tools.probe(&path)
     };
-    let lower = source("lower-blue.mp4", "blue")?;
-    let upper = source("upper-red.mp4", "red")?;
+    let lower = source("lower-blue.mp4", "blue", "3")?;
+    let upper = source("upper-red.mp4", "red", "1")?;
     let project = Project::default()
         .apply(Command::Append(lower))?
         .apply(Command::Append(upper))?
-        .apply(Command::AssignTrack { index: 1, track: 1 })?;
-    assert_eq!(project.duration(), 2_000_000_000);
+        .apply(Command::Place {
+            index: 1,
+            track: 1,
+            start: 1_000_000_000,
+        })?;
+    assert_eq!(project.duration(), 3_000_000_000);
     let preview = receive(tools.preview(&project, true)?)?;
     assert_eq!(preview.len(), 1);
     assert!(
-        preview[0][0] > preview[0][2],
-        "V2 red clip should cover V1 blue"
+        preview[0][2] > preview[0][0],
+        "V1 should show before V2 starts"
+    );
+    let overlap = project.interval(1_500_000_000, 1_600_000_000)?;
+    let overlap_frame = receive(tools.preview(&overlap, true)?)?;
+    assert!(
+        overlap_frame[0][0] > overlap_frame[0][2],
+        "V2 red should cover V1 blue during overlap"
     );
 
     let rendered = dir.path().join("composite.mp4");
@@ -264,10 +302,20 @@ fn independent_video_lanes_composite_by_track_order() -> Result<()> {
         ensure!(out.status.success(), "Cannot sample rendered frame");
         Ok(out.stdout)
     };
-    let upper_frame = sample("0.5")?;
+    let lower_frame = sample("0.5")?;
+    let upper_frame = sample("1.5")?;
+    let tail_frame = sample("2.5")?;
+    assert!(
+        lower_frame[2] > lower_frame[0],
+        "V1 must show before V2 starts"
+    );
     assert!(
         upper_frame[0] > upper_frame[2],
         "V2 must be composited above V1"
+    );
+    assert!(
+        tail_frame[2] > tail_frame[0],
+        "V1 must resume after V2 ends"
     );
     Ok(())
 }

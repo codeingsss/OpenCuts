@@ -4,6 +4,7 @@ mod home;
 mod monitor;
 mod output;
 mod queue;
+mod shortcuts;
 mod skin;
 mod timeline;
 #[cfg(feature = "ui-check")]
@@ -49,9 +50,15 @@ struct Editor {
     tab: usize,
     title: Option<String>,
     jobs_open: bool,
+    shortcuts: shortcuts::Shortcuts,
+    shortcuts_open: bool,
 }
 
 impl Editor {
+    fn shortcut_pressed(&self, ctx: &egui::Context, action: shortcuts::Action) -> bool {
+        !ctx.wants_keyboard_input() && ctx.input(|input| self.shortcuts.matches(action, input))
+    }
+
     fn task(&mut self, ctx: &egui::Context, work: impl FnOnce() -> Result<Event> + Send + 'static) {
         let (ctx, (tx, rx)) = (ctx.clone(), mpsc::channel());
         self.pending = Some(rx);
@@ -234,6 +241,7 @@ fn main() -> eframe::Result {
             let mut editor = Editor {
                 ..Default::default()
             };
+            editor.shortcuts = shortcuts::Shortcuts::load();
             let startup = std::env::args_os()
                 .nth(1)
                 .map(std::path::PathBuf::from)
@@ -254,6 +262,7 @@ mod history_tests {
         let ctx = egui::Context::default();
         let mut editor = Editor::default();
         editor.project.clips.push(opencuts_core::Clip {
+            timeline_start: None,
             track: 0,
             kind: opencuts_core::MediaKind::Video,
             path: std::env::current_exe().unwrap(),
