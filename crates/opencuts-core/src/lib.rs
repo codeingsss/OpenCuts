@@ -51,6 +51,8 @@ pub struct Clip {
 pub struct AudioEdit {
     pub gain_db: i16,
     pub mute: bool,
+    /// Stereo balance: full left (-100), center (0), full right (100).
+    pub pan: i16,
 }
 
 /// Versioned project snapshot.
@@ -127,10 +129,10 @@ impl Project {
             );
             ensure!(c.audio_edits.len() <= c.audio.len(), "Invalid audio edits");
             ensure!(
-                c.audio_edits
-                    .iter()
-                    .all(|edit| (-90..=24).contains(&edit.gain_db)),
-                "Invalid audio gain"
+                c.audio_edits.iter().all(|edit| {
+                    (-90..=24).contains(&edit.gain_db) && (-100..=100).contains(&edit.pan)
+                }),
+                "Invalid audio stream adjustment"
             );
             total = total
                 .checked_add(c.end - c.start)
@@ -185,7 +187,10 @@ impl Project {
                 track,
                 value,
             } => {
-                ensure!((-90..=24).contains(&value.gain_db), "Invalid audio gain");
+                ensure!(
+                    (-90..=24).contains(&value.gain_db) && (-100..=100).contains(&value.pan),
+                    "Invalid audio stream adjustment"
+                );
                 let c = clips
                     .get_mut(index)
                     .ok_or_else(|| anyhow::anyhow!("Missing clip"))?;
@@ -279,6 +284,7 @@ mod tests {
             value: AudioEdit {
                 gain_db: 7,
                 mute: false,
+                pan: 0,
             },
         })?;
         assert_eq!(p.clips[0].audio_edits[0], AudioEdit::default());
@@ -286,7 +292,8 @@ mod tests {
             p.clips[0].audio_edits[1],
             AudioEdit {
                 gain_db: 7,
-                mute: false
+                mute: false,
+                pan: 0,
             }
         );
         assert!(

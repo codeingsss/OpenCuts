@@ -141,7 +141,12 @@ impl Tools {
                     } else {
                         String::new()
                     };
-                    graph.push_str(&format!("[{i}:a:{track}]{gain}aresample={hz}:async=1:first_pts=0,aformat=channel_layouts=stereo,apad,atrim=duration={len}[a{i}_{slot}];"));
+                    let pan = if edit.pan == 0 {
+                        String::new()
+                    } else {
+                        format!("stereotools=balance_out={:.2},", edit.pan as f32 / 100.)
+                    };
+                    graph.push_str(&format!("[{i}:a:{track}]{gain}aresample={hz}:async=1:first_pts=0,aformat=channel_layouts=stereo,{pan}apad,atrim=duration={len}[a{i}_{slot}];"));
                 }
                 inputs.push_str(&format!("[a{i}_{slot}]"));
             }

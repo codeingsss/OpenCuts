@@ -350,12 +350,20 @@ impl Editor {
                                         );
                                         ui.checkbox(&mut value.mute, "\u{c74c}\u{c18c}\u{ac70}");
                                     });
-                                    if ui
+                                    let gain_changed = ui
                                         .add(
                                             egui::Slider::new(&mut value.gain_db, -90..=24)
                                                 .suffix(" dB"),
                                         )
-                                        .changed()
+                                        .changed();
+                                    let pan_changed = ui
+                                        .add(
+                                            egui::Slider::new(&mut value.pan, -100..=100)
+                                                .text("Pan"),
+                                        )
+                                        .changed();
+                                    if gain_changed
+                                        || pan_changed
                                         || value
                                             != c.audio_edits.get(track).copied().unwrap_or_default()
                                     {

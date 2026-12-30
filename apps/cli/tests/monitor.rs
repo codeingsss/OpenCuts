@@ -86,12 +86,75 @@ fn two_cuts() -> Result<()> {
     let isolated = receive(tools.monitor(&p, 1)?)?.concat();
     assert_eq!(isolated.len(), 48000 * 4);
     assert!(isolated.iter().any(|sample| *sample != 0));
+    let louder = p.apply(Command::AudioAdjust {
+        index: 0,
+        track: 1,
+        value: AudioEdit {
+            gain_db: 6,
+            mute: false,
+            pan: 0,
+        },
+    })?;
+    let louder_pcm = receive(tools.monitor(&louder, 1)?)?.concat();
+    let peak = |pcm: &[u8]| {
+        pcm.chunks_exact(2)
+            .map(|pair| i16::from_le_bytes([pair[0], pair[1]]).unsigned_abs())
+            .max()
+            .unwrap_or_default()
+    };
+    assert!(peak(&louder_pcm) as f32 > peak(&isolated) as f32 * 1.8);
+    let panned = p.apply(Command::AudioAdjust {
+        index: 0,
+        track: 1,
+        value: AudioEdit {
+            pan: 100,
+            ..Default::default()
+        },
+    })?;
+    let panned_pcm = receive(tools.monitor(&panned, 1)?)?.concat();
+    let channel_peak = |pcm: &[u8], channel: usize| {
+        pcm.chunks_exact(4)
+            .take(24_000)
+            .map(|frame| {
+                i16::from_le_bytes([frame[channel * 2], frame[channel * 2 + 1]]).unsigned_abs()
+            })
+            .max()
+            .unwrap_or_default()
+    };
+    let left = channel_peak(&panned_pcm, 0);
+    let right = channel_peak(&panned_pcm, 1);
+    assert!(right > 0 && (left as f32) < right as f32 * 0.1);
+    let pan_wav = dir.path().join("isolated-pan.wav");
+    tools.render(
+        &panned,
+        &opencuts_media::Settings {
+            tracks: vec![1],
+            ..Default::default()
+        },
+        &pan_wav,
+    )?;
+    let pan_output = Process::new(tools.0.join("ffmpeg"))
+        .args(["-v", "error", "-i"])
+        .arg(&pan_wav)
+        .args(["-f", "s16le", "-ac", "2", "-ar", "48000", "pipe:1"])
+        .output()?;
+    ensure!(
+        pan_output.status.success(),
+        "Cannot decode panned audio export"
+    );
+    assert_eq!(pan_output.stdout.len(), 48000 * 4);
+    assert!(channel_peak(&pan_output.stdout, 1) > 0);
+    assert!(
+        (channel_peak(&pan_output.stdout, 0) as f32)
+            < channel_peak(&pan_output.stdout, 1) as f32 * 0.1
+    );
     let muted = p.apply(Command::AudioAdjust {
         index: 0,
         track: 1,
         value: AudioEdit {
             gain_db: 0,
             mute: true,
+            pan: 0,
         },
     })?;
     let mixed = receive(tools.monitor(&muted, 1)?)?.concat();

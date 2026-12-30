@@ -8,15 +8,15 @@ desktop과 cli → media 및 project → core. core는 파일이나 UI를 알지
 
 FFmpeg의 concat 필터를 미리보기와 내보내기에서 함께 사용한다. RGB24 640×360 영상과 선택 트랙의 48 kHz PCM을 별도 프로세스로 디코드한다.
 백그라운드 디코더와 UI 사이의 큐 길이를 제한하고 이전 탐색 요청은 취소한다. 재생은 30Hz 모니터 시간을 기준으로 한다. 장시간 오디오 드리프트는 추가 측정이 필요하다.
-미디어함은 소스별 대표 프레임 하나와 타임라인용 8개 표본을 읽는다. 파형은 첫 오디오 스트림의 스테레오 최대 진폭을 2048개 구간으로 축약한다.
+미디어함은 소스별 대표 프레임 하나와 타임라인용 8개 표본을 읽는다. 각 오디오 스트림의 파형은 스테레오 최대 진폭을 2048개 구간으로 축약한다.
 rodio 0.20.1은 MIT 또는 Apache-2.0이며 기본 디코더 기능을 끄고 장치 재생에만 사용한다. 운영체제 글꼴은 배포물에 포함하지 않는다.
 
 ## .ocproject v1
 
 JSON 루트는 version(1)과 clips 배열이다. 각 항목의 path는 절대 경로, start와 end는 원본 기준 나노초, duration은 컨테이너 전체 나노초다.
-codec은 비디오 코덱 이름이고 audio는 원본 순서의 트랙 이름 배열이다. 누락된 제목은 Audio 1부터 순차 부여한다.
+codec은 비디오 코덱 이름이고 audio는 원본 순서의 트랙 이름 배열이다. audio_edits는 오디오 스트림별 이득, 음소거, 팬 설정을 기록한다. 필드가 없는 v1 프로젝트는 기본값으로 연다.
 명령은 Append(Clip), Remove(index), Trim(index,start,end), Split(index,at)이다. 인덱스는 0부터 시작한다.
-선택 필드 adjust는 scale(크기 %), x와 y(캔버스 대비 %), rotation(도), flip(수평 반전), gain_db(클립 이득), mute(음소거)를 기록한다. 이전 파일은 원본 크기와 0 dB로 열린다. Command::Adjust, Move, Duplicate, Relink도 CLI에서 사용한다.
+선택 필드 adjust는 scale(크기 %), x와 y(캔버스 대비 %), rotation(도), flip(수평 반전), gain_db(전체 클립 오디오 이득), mute(전체 음소거)를 기록한다. audio_edits는 스트림별 게인, 음소거, 팬이다. 이전 파일은 원본 크기와 0 dB 및 팬 중앙으로 열린다. Command::Adjust, AudioAdjust, Move, Duplicate, Relink를 CLI와 UI에서 사용한다.
 Project::apply는 검증한 새 스냅샷을 반환한다. load는 버전과 범위를 검사하고 save는 새 파일만 생성한다. snapshot은 검증한 프로젝트와 원본 바이트를 반환한다. update는 열었을 때의 바이트와 디스크를 대조하고 같은 디렉터리의 임시 파일을 원자적으로 교체한다. 외부 프로세스와의 동시 쓰기 잠금은 지원하지 않는다.
 
 ## UI 후보 비교

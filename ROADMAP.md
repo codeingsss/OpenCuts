@@ -28,4 +28,4 @@ CapCut 설치 목록에서 Qt, QtQuick, CEF를 관찰했다. 프로젝트 호환
 - 다음 작업은 오디오 전용 미디어와 정지 이미지 가져오기, 서로 다른 시작 시각을 가진 독립 타임라인 레인이다. 기존 내보내기 설정과 프로젝트 호환성을 유지하며 작업별 검증 범위를 남긴다. 전체 제품은 개발 중이다.
 - 이번 비교에서 프로젝트 홈을 고정 좌측 탐색과 큰 새 프로젝트 진입점, 그리드형 최근 목록으로 재배치했다. 편집기 패널 폭을 CapCut PC 참고 화면에 맞춰 조정하고 초기 타임라인 경계를 화면 높이 약 55%로 맞췄다. 재현 가능한 1440×900 화면은 `docs/home.png`, `docs/editor.png`, `docs/audio-streams.png`, `docs/export-panel.png`에 기록한다. 공식 참고 자료와 비교 측정은 `docs/COMPARISON.md`를 본다.
 - 시각 회귀 캡처는 `ui-check` 기능에서 합성 프로젝트로만 실행한다. `cargo fmt --all -- --check`, `cargo check --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, 별도 출력 폴더에 대한 `cargo build --release --workspace`가 모두 통과했다. 실제 녹화본과 전체 사용자 작업 흐름은 별도 검증이 남아 있다.
-- `Clip`은 기존 JSON 버전을 유지하면서 스트림별 오디오 게인·음소거 설정을 저장한다. OBS형 합성 파일의 두 오디오 스트림 각각에서 파형·프리뷰 믹스·WAV 출력을 시험했고, 편집 화면에 실제 A1/A2 레인을 렌더했다. 관련 화면은 `docs/audio-streams.png`다.
+- `Clip`은 기존 JSON 버전을 유지하면서 스트림별 오디오 게인·팬·음소거 설정을 저장한다. OBS형 합성 파일의 두 오디오 스트림 각각에서 파형을 분리하고, +6 dB gain·오른쪽 팬·클립별 음소거를 프리뷰 PCM과 WAV 출력에서 검사했다. 편집 화면에서 실제 A1/A2 레인과 소스별 속성을 렌더했다. 관련 화면은 `docs/audio-streams.png`다.
