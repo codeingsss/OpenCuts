@@ -31,6 +31,9 @@ impl Default for Adjust {
 /// Half-open video interval with an absolute local source.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Clip {
+    /// Whether the source is motion video, audio-only, or a still image.
+    #[serde(default)]
+    pub kind: MediaKind,
     pub path: PathBuf,
     pub start: u64,
     pub end: u64,
@@ -43,6 +46,16 @@ pub struct Clip {
     pub audio_edits: Vec<AudioEdit>,
     #[serde(default)]
     pub adjust: Adjust,
+}
+
+/// Kind of local media backing a clip. Old projects default to motion video.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    #[default]
+    Video,
+    Audio,
+    Image,
 }
 
 /// Per-source-stream audio controls. Gain is in whole decibels.
@@ -276,6 +289,7 @@ mod tests {
             "adjust": Adjust::default(),
         });
         let clip: Clip = serde_json::from_value(legacy)?;
+        assert_eq!(clip.kind, MediaKind::Video);
         assert!(clip.audio_edits.is_empty());
         let p = Project::default().apply(Command::Append(clip))?;
         let p = p.apply(Command::AudioAdjust {
@@ -324,6 +338,7 @@ mod tests {
     #[test]
     fn split_preserves_range() -> Result<()> {
         let p = Project::default().apply(Command::Append(Clip {
+            kind: MediaKind::Video,
             path: std::env::current_exe()?,
             start: 10,
             end: 20,

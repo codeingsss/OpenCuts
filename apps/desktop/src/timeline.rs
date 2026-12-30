@@ -4,7 +4,7 @@ use crate::{
     skin::*,
 };
 use eframe::egui::{self, Align2, Color32 as C, FontId, Rect, Stroke, StrokeKind, pos2, vec2};
-use opencuts_core::{Command, Project};
+use opencuts_core::{Command, MediaKind, Project};
 #[derive(Clone, Copy)]
 enum Drag {
     In(usize),
@@ -233,7 +233,13 @@ impl Timeline {
                             continue;
                         }
                         let selected = i == *selected;
-                        let color = if selected {
+                        let color = if c.kind == MediaKind::Audio {
+                            if selected {
+                                C::from_rgb(47, 54, 65)
+                            } else {
+                                C::from_rgb(38, 43, 51)
+                            }
+                        } else if selected {
                             C::from_rgb(24, 107, 109)
                         } else {
                             C::from_rgb(42, 74, 107)
@@ -266,10 +272,15 @@ impl Timeline {
                                 px += 92.;
                             }
                         }
+                        let label = match c.kind {
+                            MediaKind::Audio => format!("AUDIO   {}", name(&c.path)),
+                            MediaKind::Image => format!("STILL   {}", name(&c.path)),
+                            MediaKind::Video => name(&c.path),
+                        };
                         inside.text(
                             pos2(left + 7., top + 38.),
                             Align2::LEFT_CENTER,
-                            format!("{}   {:.2}s", name(&c.path), (c.end - c.start) as f64 / 1e9),
+                            format!("{label}   {:.2}s", (c.end - c.start) as f64 / 1e9),
                             FontId::proportional(12.),
                             WHITE,
                         );
@@ -471,6 +482,7 @@ mod tests {
         let bin = Bin::default();
         let mut project = Project::default();
         project.clips.push(opencuts_core::Clip {
+            kind: opencuts_core::MediaKind::Video,
             path: std::env::current_exe().unwrap(),
             start: 0,
             end: 4_000_000_000,

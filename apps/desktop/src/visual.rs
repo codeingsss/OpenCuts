@@ -1,6 +1,7 @@
 //! Opt-in framebuffer regression capture. Only the app viewport is captured.
 use crate::Editor;
 use eframe::egui;
+use opencuts_core::MediaKind;
 use std::{io::Write, path::PathBuf, time::Duration};
 
 #[derive(Default)]
@@ -44,8 +45,9 @@ impl Editor {
         }
         let media_ready = self.project.clips.iter().all(|clip| {
             self.media.art.get(&clip.path).is_some_and(|art| {
+                let frames = if clip.kind == MediaKind::Audio { 0 } else { 8 };
                 !art.error.is_empty()
-                    || (art.film.len() == 8 && art.peaks.len() >= clip.audio.len())
+                    || (art.film.len() == frames && art.peaks.len() >= clip.audio.len())
             })
         });
         if !self.home.active

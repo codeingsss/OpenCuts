@@ -1,5 +1,6 @@
 //! Lightweight source summaries. Run all functions on a background worker.
 use super::*;
+use opencuts_core::MediaKind;
 use std::{io::Read, process::Stdio};
 pub const THUMB: [usize; 2] = [192, 108];
 impl Tools {
@@ -15,8 +16,43 @@ impl Tools {
             "Missing media: {}",
             clip.path.display()
         );
-        let bytes=checked(self.tool("ffmpeg").args(["-v","error","-nostdin","-protocol_whitelist","file","-ss",&format!("{:.6}",ns as f64/1e9),"-i"]).arg(&clip.path)
- .args(["-map","0:V:0","-frames:v","1","-vf","scale=192:108:force_original_aspect_ratio=decrease:reset_sar=1,pad=192:108:(ow-iw)/2:(oh-ih)/2","-pix_fmt","rgb24","-f","rawvideo","pipe:1"]).output()?)?;
+        let mut command = self.tool("ffmpeg");
+        if clip.kind == MediaKind::Image {
+            command.args(["-loop", "1", "-framerate", "30"]);
+        }
+        let position = if clip.kind == MediaKind::Image {
+            0.
+        } else {
+            ns as f64 / 1e9
+        };
+        let bytes = checked(
+            command
+                .args([
+                    "-v",
+                    "error",
+                    "-nostdin",
+                    "-protocol_whitelist",
+                    "file",
+                    "-ss",
+                    &format!("{position:.6}"),
+                    "-i",
+                ])
+                .arg(&clip.path)
+                .args([
+                    "-map",
+                    "0:V:0",
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    "scale=192:108:force_original_aspect_ratio=decrease:reset_sar=1,pad=192:108:(ow-iw)/2:(oh-ih)/2",
+                    "-pix_fmt",
+                    "rgb24",
+                    "-f",
+                    "rawvideo",
+                    "pipe:1",
+                ])
+                .output()?,
+        )?;
         ensure!(
             bytes.len() == THUMB[0] * THUMB[1] * 3,
             "Unable to read thumbnail"

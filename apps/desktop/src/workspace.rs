@@ -1,7 +1,7 @@
 use crate::{Editor, Event, bin::name, skin::*};
 use anyhow::ensure;
 use eframe::egui::{self, Align, Button, Layout, RichText, vec2};
-use opencuts_core::Command;
+use opencuts_core::{Command, MediaKind};
 use opencuts_media::Tools;
 use opencuts_project::save;
 use rfd::FileDialog;
@@ -187,6 +187,12 @@ impl Editor {
         });
         ui.separator();
         match self.tab {
+            0 if c.kind == MediaKind::Audio => {
+                muted(
+                    ui,
+                    "\u{c624}\u{b514}\u{c624} \u{c18c}\u{c2a4}\u{c758} \u{be44}\u{b514}\u{c624} \u{d2b8}\u{b79d}\u{c774} \u{c5c6}\u{c2b5}\u{b2c8}\u{b2e4}",
+                );
+            }
             0 => {
                 let mut value = c.adjust;
                 ui.horizontal(|ui| {

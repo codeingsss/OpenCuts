@@ -1,5 +1,6 @@
 use crate::skin::*;
 use eframe::egui::{self, Align2, Color32 as C, FontId, Rect, Stroke, StrokeKind, pos2, vec2};
+use opencuts_core::MediaKind;
 use opencuts_core::{Clip, Project};
 use opencuts_media::{Tools, assets::THUMB};
 use std::{
@@ -88,16 +89,20 @@ impl Bin {
             std::thread::spawn(move || {
                 let work = || -> anyhow::Result<()> {
                     let tools = Tools::discover()?;
-                    if tx.send(Decoded::Image(tools.thumbnail(&clip)?)).is_err() {
-                        return Ok(());
-                    }
-                    ctx.request_repaint();
-                    for slot in 0..8 {
-                        if let Ok(data) = tools.tile(&clip, (clip.duration / 16) * (2 * slot + 1)) {
-                            if tx.send(Decoded::Tile(data)).is_err() {
-                                return Ok(());
+                    if clip.kind != MediaKind::Audio {
+                        if tx.send(Decoded::Image(tools.thumbnail(&clip)?)).is_err() {
+                            return Ok(());
+                        }
+                        ctx.request_repaint();
+                        for slot in 0..8 {
+                            if let Ok(data) =
+                                tools.tile(&clip, (clip.duration / 16) * (2 * slot + 1))
+                            {
+                                if tx.send(Decoded::Tile(data)).is_err() {
+                                    return Ok(());
+                                }
+                                ctx.request_repaint();
                             }
-                            ctx.request_repaint();
                         }
                     }
                     for track in 0..clip.audio.len() {
@@ -161,7 +166,7 @@ impl Bin {
             paint.text(
                 center + vec2(0., 19.),
                 Align2::CENTER_CENTER,
-                "동영상 파일 가져오기",
+                "\u{bbf8}\u{b514}\u{c5b4} \u{d30c}\u{c77c} \u{ac00}\u{c838}\u{c624}\u{ae30}",
                 FontId::proportional(14.),
                 WHITE,
             );
@@ -214,6 +219,8 @@ impl Bin {
                                     Align2::CENTER_CENTER,
                                     if art.is_some_and(|a| !a.error.is_empty()) {
                                         "오프라인"
+                                    } else if c.kind == MediaKind::Audio {
+                                        "AUDIO"
                                     } else {
                                         "..."
                                     },

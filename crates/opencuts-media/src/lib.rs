@@ -1,6 +1,6 @@
 //! External codec discovery and playback.
 use anyhow::{Context, Result, ensure};
-use opencuts_core::Clip;
+use opencuts_core::{Clip, MediaKind};
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
@@ -55,7 +55,8 @@ impl Tools {
         }
         command
     }
-    /// Inspect a finite local video and retain all audio stream names.
+    /// Inspect a local video, audio file, or still image and retain audio stream names.
+    /// Still images receive a five-second default duration; users can trim them on the timeline.
     pub fn probe(&self, path: &Path) -> Result<Clip> {
         let path = path.canonicalize()?;
         ensure!(path.is_file(), "Expected a local file");
@@ -78,17 +79,7 @@ impl Tools {
         let streams = json["streams"].as_array().context("Missing streams")?;
         let video = streams
             .iter()
-            .find(|s| s["codec_type"] == "video" && s["disposition"]["attached_pic"] != 1)
-            .context("No video")?;
-        let duration = json["format"]["duration"]
-            .as_str()
-            .context("Unknown duration")?
-            .parse::<f64>()?;
-        ensure!(
-            duration.is_finite() && duration > 0. && duration < u64::MAX as f64 / 1e9,
-            "Invalid duration"
-        );
-        let end = (duration * 1e9).round() as u64;
+            .find(|s| s["codec_type"] == "video" && s["disposition"]["attached_pic"] != 1);
         let audio = streams
             .iter()
             .filter(|s| s["codec_type"] == "audio")
@@ -100,17 +91,61 @@ impl Tools {
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("Audio {}", i + 1))
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let ext = path
+            .extension()
+            .and_then(|v| v.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let still =
+            ["bmp", "jpg", "jpeg", "png", "tif", "tiff", "webp", "avif"].contains(&ext.as_str());
+        let kind = if video.is_some() && still {
+            MediaKind::Image
+        } else if video.is_some() {
+            MediaKind::Video
+        } else {
+            ensure!(!audio.is_empty(), "No audio or video stream");
+            MediaKind::Audio
+        };
+        let duration = if kind == MediaKind::Image {
+            5.0
+        } else {
+            json["format"]["duration"]
+                .as_str()
+                .and_then(|v| v.parse::<f64>().ok())
+                .or_else(|| {
+                    streams
+                        .iter()
+                        .filter(|stream| {
+                            stream["codec_type"] == "audio" || stream["codec_type"] == "video"
+                        })
+                        .filter_map(|stream| stream["duration"].as_str()?.parse::<f64>().ok())
+                        .max_by(f64::total_cmp)
+                })
+                .context("Unknown duration")?
+        };
+        ensure!(
+            duration.is_finite() && duration > 0. && duration < u64::MAX as f64 / 1e9,
+            "Invalid duration"
+        );
+        let end = (duration * 1e9).round() as u64;
+        let codec = video
+            .and_then(|stream| stream["codec_name"].as_str())
+            .or_else(|| {
+                streams
+                    .iter()
+                    .find(|stream| stream["codec_type"] == "audio")
+                    .and_then(|stream| stream["codec_name"].as_str())
+            })
+            .context("Unknown media codec")?;
         Ok(Clip {
+            kind,
             adjust: Default::default(),
             path,
             start: 0,
             end,
             duration: end,
-            codec: video["codec_name"]
-                .as_str()
-                .context("Unknown codec")?
-                .into(),
+            codec: codec.into(),
             audio,
             audio_edits: vec![],
         })
@@ -133,8 +168,16 @@ impl Tools {
             c.path.is_file() && c.start < c.end,
             "Missing source or invalid range"
         );
-        Ok(self
-            .tool("ffplay")
+        let mut command = self.tool("ffplay");
+        if c.kind == MediaKind::Image {
+            command.args(["-loop", "1", "-framerate", "30"]);
+        }
+        let seek = if c.kind == MediaKind::Image {
+            "0".to_owned()
+        } else {
+            format!("{:.9}", c.start as f64 / 1e9)
+        };
+        Ok(command
             .args([
                 "-autoexit",
                 "-loglevel",
@@ -142,7 +185,7 @@ impl Tools {
                 "-protocol_whitelist",
                 "file",
                 "-ss",
-                &format!("{:.9}", c.start as f64 / 1e9),
+                &seek,
                 "-t",
                 &format!("{:.9}", (c.end - c.start) as f64 / 1e9),
                 "-i",

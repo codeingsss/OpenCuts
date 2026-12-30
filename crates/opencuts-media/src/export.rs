@@ -1,5 +1,5 @@
 use super::*;
-use opencuts_core::Project;
+use opencuts_core::{MediaKind, Project};
 use tempfile::NamedTempFile;
 
 /// Apply clip geometry after fitting the source to the output canvas.
@@ -106,26 +106,48 @@ impl Tools {
         for (i, c) in p.clips.iter().enumerate() {
             ensure!(c.path.is_file(), "Missing media: {}", c.path.display());
             let len = format!("{:.9}", (c.end - c.start) as f64 / 1e9);
+            if c.kind == MediaKind::Image {
+                cmd.args(["-loop", "1", "-framerate", &s.fps]);
+            }
+            let seek = if c.kind == MediaKind::Image {
+                "0".to_owned()
+            } else {
+                format!("{:.9}", c.start as f64 / 1e9)
+            };
             cmd.args([
                 "-protocol_whitelist",
                 "file",
                 "-ss",
-                &format!("{:.9}", c.start as f64 / 1e9),
+                &seek,
                 "-t",
                 &len,
                 "-i",
             ])
             .arg(&c.path);
             if video {
-                let alpha = if s.pixel == "rgba" || s.pixel == "argb" || s.pixel.starts_with("yuva")
-                {
-                    "format=rgba,"
+                if c.kind == MediaKind::Audio {
+                    let background =
+                        if s.pixel == "rgba" || s.pixel == "argb" || s.pixel.starts_with("yuva") {
+                            "black@0"
+                        } else {
+                            "black"
+                        };
+                    graph.push_str(&format!(
+                        "color=c={background}:s={w}x{h}:r={}:d={len},setsar=1[v{i}];",
+                        s.fps
+                    ));
+                    inputs.push_str(&format!("[v{i}]"));
                 } else {
-                    ""
-                };
-                let transform = geometry(c.adjust, w, h);
-                graph.push_str(&format!("[{i}:V:0]setpts=PTS-STARTPTS,{convert}{alpha}scale={w}:{h}:force_original_aspect_ratio=decrease:reset_sar=1,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1{transform},setsar=1,tpad=stop_mode=clone:stop_duration={len},trim=duration={len}[v{i}];"));
-                inputs.push_str(&format!("[v{i}]"));
+                    let alpha =
+                        if s.pixel == "rgba" || s.pixel == "argb" || s.pixel.starts_with("yuva") {
+                            "format=rgba,"
+                        } else {
+                            ""
+                        };
+                    let transform = geometry(c.adjust, w, h);
+                    graph.push_str(&format!("[{i}:V:0]setpts=PTS-STARTPTS,{convert}{alpha}scale={w}:{h}:force_original_aspect_ratio=decrease:reset_sar=1,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1{transform},setsar=1,tpad=stop_mode=clone:stop_duration={len},trim=duration={len}[v{i}];"));
+                    inputs.push_str(&format!("[v{i}]"));
+                }
             }
             for (slot, track) in audio.iter().enumerate() {
                 let hz = s.sample_rate;
