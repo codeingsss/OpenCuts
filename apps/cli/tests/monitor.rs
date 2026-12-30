@@ -1,4 +1,5 @@
 use anyhow::{Result, ensure};
+use opencuts_core::AudioEdit;
 use opencuts_core::{Command, Project};
 use opencuts_media::{
     Tools,
@@ -41,6 +42,18 @@ fn two_cuts() -> Result<()> {
                 "lavfi",
                 "-i",
                 "anullsrc=r=48000:d=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=1",
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-map",
+                "2:a",
+                "-metadata:s:a:1",
+                "title=Mic",
                 "-c:v",
                 "libx264",
                 "-c:a",
@@ -50,6 +63,7 @@ fn two_cuts() -> Result<()> {
             .status()?;
         ensure!(result.success(), "Sample creation failed");
         let mut c = tools.probe(&path)?;
+        assert_eq!(c.audio.len(), 2);
         c.start = 200_000_000;
         c.end = 700_000_000;
         p = p.apply(Command::Append(c))?;
@@ -66,6 +80,45 @@ fn two_cuts() -> Result<()> {
     let samples = receive(tools.monitor(&p, 0)?)?;
     assert_eq!(samples.iter().map(Vec::len).sum::<usize>(), 48000 * 4);
     assert!(samples.iter().flatten().all(|v| *v == 0));
+    let peaks = tools.peaks_for(&p.clips[0], 1)?;
+    assert_eq!(peaks.len(), 2048);
+    assert!(peaks.iter().any(|peak| *peak > 0.001));
+    let isolated = receive(tools.monitor(&p, 1)?)?.concat();
+    assert_eq!(isolated.len(), 48000 * 4);
+    assert!(isolated.iter().any(|sample| *sample != 0));
+    let muted = p.apply(Command::AudioAdjust {
+        index: 0,
+        track: 1,
+        value: AudioEdit {
+            gain_db: 0,
+            mute: true,
+        },
+    })?;
+    let mixed = receive(tools.monitor(&muted, 1)?)?.concat();
+    assert_eq!(mixed.len(), 48000 * 4);
+    assert!(mixed[..48_000].iter().all(|sample| *sample == 0));
+    assert!(mixed[48_000..].iter().any(|sample| *sample != 0));
+    let wav = dir.path().join("isolated-mute.wav");
+    tools.render(
+        &muted,
+        &opencuts_media::Settings {
+            tracks: vec![1],
+            ..Default::default()
+        },
+        &wav,
+    )?;
+    let decoded = Process::new(tools.0.join("ffmpeg"))
+        .args(["-v", "error", "-i"])
+        .arg(&wav)
+        .args(["-f", "s16le", "-ac", "2", "-ar", "48000", "pipe:1"])
+        .output()?;
+    ensure!(
+        decoded.status.success(),
+        "Cannot decode isolated audio export"
+    );
+    assert_eq!(decoded.stdout.len(), 48000 * 4);
+    assert!(decoded.stdout[..48_000].iter().all(|sample| *sample == 0));
+    assert!(decoded.stdout[48_000..].iter().any(|sample| *sample != 0));
     let after = p.interval(500_000_000, p.duration())?;
     let still = receive(tools.preview(&after, true)?)?;
     assert_eq!(still.len(), 1);

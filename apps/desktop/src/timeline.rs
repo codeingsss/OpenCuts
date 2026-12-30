@@ -68,14 +68,21 @@ impl Timeline {
         let mut action = None;
         let duration = p.duration();
         let lane = ui.available_width() - 96.;
-        let has_audio = p.clips.iter().any(|c| !c.audio.is_empty());
+        let audio_tracks = p.clips.iter().map(|c| c.audio.len()).max().unwrap_or(0);
+        let audio_height = if audio_tracks == 0 {
+            0.
+        } else {
+            ((ui.available_height() - 112.) / audio_tracks as f32).clamp(18., 44.)
+        };
+        let timeline_height = 108. + audio_height * audio_tracks as f32;
         if self.fit && duration > 0 {
             self.zoom = ((lane - 55.).max(40.) * 1e9 / duration as f32).max(0.001);
         }
         let width = (duration as f64 * self.zoom as f64 / 1e9) as f32;
         ui.horizontal_top(|ui| {
-            let (labels, _) = ui.allocate_exact_size(vec2(82., 154.), egui::Sense::hover());
-            let draw = |y, label, ink| {
+            let (labels, _) =
+                ui.allocate_exact_size(vec2(82., timeline_height), egui::Sense::hover());
+            let draw = |y, label: String, ink| {
                 ui.painter().text(
                     labels.min + vec2(6., y),
                     Align2::LEFT_CENTER,
@@ -84,19 +91,20 @@ impl Timeline {
                     ink,
                 );
             };
-            draw(64., "V1   영상", WHITE);
-            if has_audio {
-                draw(134., "A1   오디오", MUTED);
+            draw(64., "V1".into(), WHITE);
+            for track in 0..audio_tracks {
+                draw(
+                    108. + audio_height * track as f32 + 14.,
+                    format!("A{}", track + 1),
+                    MUTED,
+                );
             }
             egui::ScrollArea::horizontal()
                 .id_salt("sequence")
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     let (rect, response) = ui.allocate_exact_size(
-                        vec2(
-                            (width + 30.).max(ui.available_width()),
-                            if has_audio { 164. } else { 124. },
-                        ),
+                        vec2((width + 30.).max(ui.available_width()), timeline_height),
                         egui::Sense::click_and_drag(),
                     );
                     if let Some(clip) = response.dnd_release_payload::<opencuts_core::Clip>() {
@@ -170,7 +178,7 @@ impl Timeline {
                         5.,
                         C::from_rgb(34, 38, 46),
                     );
-                    if has_audio {
+                    if audio_tracks > 0 {
                         painter.rect_filled(
                             Rect::from_min_max(pos2(rect.left(), bottom + 5.), rect.max),
                             5.,
@@ -297,36 +305,55 @@ impl Timeline {
                                 StrokeKind::Inside,
                             );
                         }
-                        if !c.audio.is_empty() {
+                        for (track, track_name) in c.audio.iter().enumerate() {
+                            let row_top = bottom + 5. + audio_height * track as f32;
                             let row = Rect::from_min_max(
-                                pos2(item.left(), bottom + 5.),
-                                pos2(item.right(), rect.bottom()),
+                                pos2(item.left(), row_top),
+                                pos2(
+                                    item.right(),
+                                    (row_top + audio_height - 2.).min(rect.bottom()),
+                                ),
                             );
-                            painter.rect_filled(row, 4., C::from_rgb(24, 70, 72));
+                            if row.height() <= 0. {
+                                continue;
+                            }
+                            let lane_color =
+                                if c.audio_edits.get(track).is_some_and(|edit| edit.mute) {
+                                    C::from_rgb(53, 48, 48)
+                                } else {
+                                    C::from_rgb(24, 70, 72)
+                                };
+                            painter.rect_filled(row, 4., lane_color);
                             let audio = ui.painter_at(row);
                             audio.text(
                                 pos2(left + 6., row.top() + 3.),
                                 Align2::LEFT_TOP,
-                                c.audio[0].as_str(),
+                                track_name,
                                 FontId::proportional(11.),
-                                MINT,
+                                if c.audio_edits.get(track).is_some_and(|edit| edit.mute) {
+                                    MUTED
+                                } else {
+                                    MINT
+                                },
                             );
-                            let y = row.center().y + 8.;
+                            let y = row.center().y + 7.;
                             audio.hline(
                                 row.x_range(),
                                 y,
                                 Stroke::new(1.0_f32, C::from_rgb(50, 129, 124)),
                             );
-                            if let Some(art) = art
-                                && !art.peaks.is_empty()
+                            if let Some(peaks) = art
+                                .and_then(|a| a.peaks.get(track))
+                                .filter(|p| !p.is_empty())
                             {
                                 for px in (left as i32..right as i32).step_by(2) {
                                     let f = ((px as f32 - item.left()) / item.width()).clamp(0., 1.)
                                         as f64;
                                     let offset = c.start as f64 + f * (c.end - c.start) as f64;
-                                    let bin = (offset / c.duration as f64 * art.peaks.len() as f64)
-                                        as usize;
-                                    let amp = art.peaks[bin.min(art.peaks.len() - 1)].sqrt() * 17.;
+                                    let bin =
+                                        (offset / c.duration as f64 * peaks.len() as f64) as usize;
+                                    let amp = peaks[bin.min(peaks.len() - 1)].sqrt()
+                                        * (row.height() * 0.38);
                                     audio.vline(
                                         px as f32,
                                         y - amp..=y + amp,
@@ -450,6 +477,7 @@ mod tests {
             duration: 4_000_000_000,
             codec: "fixture".into(),
             audio: vec![],
+            audio_edits: vec![],
             adjust: Default::default(),
         });
         let mut action = None;

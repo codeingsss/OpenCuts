@@ -132,10 +132,12 @@ impl Tools {
                 if *track >= c.audio.len() {
                     graph.push_str(&format!("anullsrc=r={hz}:cl=stereo:d={len}[a{i}_{slot}];"));
                 } else {
-                    let gain = if c.adjust.mute {
+                    let edit = c.audio_edits.get(*track).copied().unwrap_or_default();
+                    let gain_db = c.adjust.gain_db.saturating_add(edit.gain_db).clamp(-90, 24);
+                    let gain = if c.adjust.mute || edit.mute {
                         "volume=0,".into()
-                    } else if c.adjust.gain_db != 0 {
-                        format!("volume={}dB,", c.adjust.gain_db)
+                    } else if gain_db != 0 {
+                        format!("volume={gain_db}dB,")
                     } else {
                         String::new()
                     };

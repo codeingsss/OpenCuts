@@ -321,31 +321,64 @@ impl Editor {
             }
             1 => {
                 if !c.audio.is_empty() {
-                    let mut value = c.adjust;
-                    muted(ui, "클립 볼륨");
-                    ui.add(egui::Slider::new(&mut value.gain_db, -90..=24).suffix(" dB"));
-                    ui.checkbox(&mut value.mute, "이 클립 음소거");
-                    if value != c.adjust {
-                        self.adjust(&ctx, i, value);
+                    let mut clip_value = c.adjust;
+                    muted(ui, "\u{c804}\u{ccb4} \u{c624}\u{b514}\u{c624}");
+                    ui.add(egui::Slider::new(&mut clip_value.gain_db, -90..=24).suffix(" dB"));
+                    ui.checkbox(
+                        &mut clip_value.mute,
+                        "\u{c804}\u{ccb4} \u{c74c}\u{c18c}\u{ac70}",
+                    );
+                    if clip_value != c.adjust {
+                        self.adjust(&ctx, i, clip_value);
                     }
                     ui.separator();
-                }
-                if c.audio.is_empty() {
-                    muted(ui, "오디오 스트림 없음");
-                } else {
-                    muted(ui, "미리 듣기");
-                    let old = self.monitor.track;
-                    ui.radio_value(&mut self.monitor.track, None, "음소거");
-                    for (i, track) in c.audio.iter().enumerate() {
-                        ui.radio_value(
-                            &mut self.monitor.track,
-                            Some(i),
-                            format!("{}   {track}", i + 1),
-                        );
-                    }
-                    if old != self.monitor.track {
+                    muted(ui, "\u{c18c}\u{c2a4} \u{c2a4}\u{d2b8}\u{b9bc}");
+                    let mut audio_action = None;
+                    let old_track = self.monitor.track;
+                    egui::ScrollArea::vertical()
+                        .max_height(280.)
+                        .show(ui, |ui| {
+                            for (track, name) in c.audio.iter().enumerate() {
+                                let mut value =
+                                    c.audio_edits.get(track).copied().unwrap_or_default();
+                                ui.group(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.radio_value(
+                                            &mut self.monitor.track,
+                                            Some(track),
+                                            format!("{}  {name}", track + 1),
+                                        );
+                                        ui.checkbox(&mut value.mute, "\u{c74c}\u{c18c}\u{ac70}");
+                                    });
+                                    if ui
+                                        .add(
+                                            egui::Slider::new(&mut value.gain_db, -90..=24)
+                                                .suffix(" dB"),
+                                        )
+                                        .changed()
+                                        || value
+                                            != c.audio_edits.get(track).copied().unwrap_or_default()
+                                    {
+                                        audio_action = Some(Command::AudioAdjust {
+                                            index: i,
+                                            track,
+                                            value,
+                                        });
+                                    }
+                                });
+                            }
+                        });
+                    if let Some(command) = audio_action {
+                        self.edit(command);
+                        self.monitor.seek(self.monitor.position);
+                    } else if old_track != self.monitor.track {
                         self.monitor.seek(self.monitor.position);
                     }
+                } else {
+                    muted(
+                        ui,
+                        "\u{c624}\u{b514}\u{c624} \u{c2a4}\u{d2b8}\u{b9bc} \u{c5c6}\u{c74c}",
+                    );
                 }
             }
             _ => {

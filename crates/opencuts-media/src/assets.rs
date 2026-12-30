@@ -26,9 +26,17 @@ impl Tools {
     /// Return up to 2048 peak bins of the first stereo pair, normalized to [0,1].
     /// Decoded PCM is discarded after each 8 KiB block.
     pub fn peaks(&self, clip: &Clip) -> Result<Vec<f32>> {
+        self.peaks_for(clip, 0)
+    }
+    /// Decode a source stream's waveform into up to 2048 normalized peak bins.
+    pub fn peaks_for(&self, clip: &Clip, stream: usize) -> Result<Vec<f32>> {
         if clip.audio.is_empty() {
             return Ok(Vec::new());
         }
+        ensure!(
+            stream < clip.audio.len(),
+            "Audio stream {stream} unavailable"
+        );
         let mut child = self
             .tool("ffmpeg")
             .args([
@@ -41,7 +49,15 @@ impl Tools {
             ])
             .arg(&clip.path)
             .args([
-                "-map", "0:a:0", "-ac", "2", "-ar", "8000", "-f", "s16le", "pipe:1",
+                "-map",
+                &format!("0:a:{stream}"),
+                "-ac",
+                "2",
+                "-ar",
+                "8000",
+                "-f",
+                "s16le",
+                "pipe:1",
             ])
             .stdout(Stdio::piped())
             .spawn()?;

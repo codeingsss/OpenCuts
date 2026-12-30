@@ -112,6 +112,7 @@ impl Tools {
                 .context("Unknown codec")?
                 .into(),
             audio,
+            audio_edits: vec![],
         })
     }
     /// List compiled capabilities. Hardware availability requires a real encode.

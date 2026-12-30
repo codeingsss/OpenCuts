@@ -11,14 +11,14 @@ use std::{
 #[derive(Default)]
 pub struct Art {
     pub image: Option<egui::TextureHandle>,
-    pub peaks: Vec<f32>,
+    pub peaks: Vec<Vec<f32>>,
     pub film: Vec<egui::TextureHandle>,
     pub error: String,
 }
 enum Decoded {
     Tile(Vec<u8>),
     Image(Vec<u8>),
-    Wave(Vec<f32>),
+    Wave(usize, Vec<f32>),
     Error(String),
 }
 #[derive(Default)]
@@ -67,7 +67,10 @@ impl Bin {
                                 egui::ColorImage::from_rgb(THUMB, &data),
                                 egui::TextureOptions::LINEAR,
                             )),
-                            Decoded::Wave(peaks) => art.peaks = peaks,
+                            Decoded::Wave(track, peaks) => {
+                                art.peaks.resize(track + 1, Vec::new());
+                                art.peaks[track] = peaks;
+                            }
                             Decoded::Error(e) => art.error = e,
                         }
                     }
@@ -97,7 +100,15 @@ impl Bin {
                             ctx.request_repaint();
                         }
                     }
-                    let _ = tx.send(Decoded::Wave(tools.peaks(&clip)?));
+                    for track in 0..clip.audio.len() {
+                        if tx
+                            .send(Decoded::Wave(track, tools.peaks_for(&clip, track)?))
+                            .is_err()
+                        {
+                            return Ok(());
+                        }
+                        ctx.request_repaint();
+                    }
                     Ok(())
                 };
                 if let Err(e) = work() {

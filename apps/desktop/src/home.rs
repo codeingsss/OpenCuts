@@ -533,6 +533,7 @@ mod launcher_tests {
             duration: 5_000_000_000,
             codec: "fixture".to_string(),
             audio: vec![],
+            audio_edits: vec![],
             adjust: Default::default(),
         }));
         app.edit(opencuts_core::Command::Split {

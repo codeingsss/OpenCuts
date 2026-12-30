@@ -37,8 +37,20 @@ pub struct Clip {
     pub duration: u64,
     pub codec: String,
     pub audio: Vec<String>,
+    /// Optional non-destructive gain and mute state per source audio stream.
+    /// Missing entries use [`AudioEdit::default`], preserving version 1 projects.
+    #[serde(default)]
+    pub audio_edits: Vec<AudioEdit>,
     #[serde(default)]
     pub adjust: Adjust,
+}
+
+/// Per-source-stream audio controls. Gain is in whole decibels.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct AudioEdit {
+    pub gain_db: i16,
+    pub mute: bool,
 }
 
 /// Versioned project snapshot.
@@ -64,6 +76,12 @@ pub enum Command {
     Adjust {
         index: usize,
         value: Adjust,
+    },
+    /// Set one source audio stream's gain and mute state.
+    AudioAdjust {
+        index: usize,
+        track: usize,
+        value: AudioEdit,
     },
     /// Move a clip to a final index, closing the old gap and inserting at the destination.
     Move {
@@ -106,6 +124,13 @@ impl Project {
                     && (-360..=360).contains(&a.rotation)
                     && (-90..=24).contains(&a.gain_db),
                 "Invalid clip adjustment"
+            );
+            ensure!(c.audio_edits.len() <= c.audio.len(), "Invalid audio edits");
+            ensure!(
+                c.audio_edits
+                    .iter()
+                    .all(|edit| (-90..=24).contains(&edit.gain_db)),
+                "Invalid audio gain"
             );
             total = total
                 .checked_add(c.end - c.start)
@@ -155,6 +180,19 @@ impl Project {
         let mut next = self.clone();
         let clips = &mut next.clips;
         match cmd {
+            Command::AudioAdjust {
+                index,
+                track,
+                value,
+            } => {
+                ensure!((-90..=24).contains(&value.gain_db), "Invalid audio gain");
+                let c = clips
+                    .get_mut(index)
+                    .ok_or_else(|| anyhow::anyhow!("Missing clip"))?;
+                ensure!(track < c.audio.len(), "Missing audio stream");
+                c.audio_edits.resize(c.audio.len(), AudioEdit::default());
+                c.audio_edits[track] = value;
+            }
             Command::Adjust { index, value } => {
                 let c = clips
                     .get_mut(index)
@@ -184,8 +222,10 @@ impl Project {
                     );
                     let (start, end) = (c.start, c.end);
                     let adjust = c.adjust;
+                    let audio_edits = c.audio_edits.clone();
                     *c = source.clone();
                     c.adjust = adjust;
+                    c.audio_edits = audio_edits.into_iter().take(c.audio.len()).collect();
                     c.start = start;
                     c.end = end;
                 }
@@ -220,6 +260,61 @@ impl Project {
 mod tests {
     use super::*;
     #[test]
+    fn stream_edits_are_independent_and_legacy_clips_load() -> Result<()> {
+        let legacy = serde_json::json!({
+            "path": std::env::current_exe()?.to_string_lossy(),
+            "start": 0,
+            "end": 100,
+            "duration": 100,
+            "codec": "h264",
+            "audio": ["Mix", "Mic"],
+            "adjust": Adjust::default(),
+        });
+        let clip: Clip = serde_json::from_value(legacy)?;
+        assert!(clip.audio_edits.is_empty());
+        let p = Project::default().apply(Command::Append(clip))?;
+        let p = p.apply(Command::AudioAdjust {
+            index: 0,
+            track: 1,
+            value: AudioEdit {
+                gain_db: 7,
+                mute: false,
+            },
+        })?;
+        assert_eq!(p.clips[0].audio_edits[0], AudioEdit::default());
+        assert_eq!(
+            p.clips[0].audio_edits[1],
+            AudioEdit {
+                gain_db: 7,
+                mute: false
+            }
+        );
+        assert!(
+            p.apply(Command::AudioAdjust {
+                index: 0,
+                track: 2,
+                value: AudioEdit::default()
+            })
+            .is_err()
+        );
+        let split = p.apply(Command::Split { index: 0, at: 50 })?;
+        assert_eq!(split.clips[1].audio_edits[1].gain_db, 7);
+        let mut replacement = p.clips[0].clone();
+        replacement.path = replacement.path.with_extension("mkv");
+        let linked = p.apply(Command::Relink {
+            index: 0,
+            source: replacement.clone(),
+        })?;
+        assert_eq!(linked.clips[0].audio_edits[1].gain_db, 7);
+        replacement.audio.truncate(1);
+        let linked = p.apply(Command::Relink {
+            index: 0,
+            source: replacement,
+        })?;
+        assert_eq!(linked.clips[0].audio_edits, [AudioEdit::default()]);
+        Ok(())
+    }
+    #[test]
     fn split_preserves_range() -> Result<()> {
         let p = Project::default().apply(Command::Append(Clip {
             path: std::env::current_exe()?,
@@ -229,6 +324,7 @@ mod tests {
             codec: "test".into(),
             adjust: Adjust::default(),
             audio: vec![],
+            audio_edits: vec![],
         }))?;
         for at in [0, 10, 20, 21] {
             assert!(p.apply(Command::Split { index: 0, at }).is_err());

@@ -42,14 +42,15 @@ impl Editor {
                 _ => {}
             }
         }
+        let media_ready = self.project.clips.iter().all(|clip| {
+            self.media.art.get(&clip.path).is_some_and(|art| {
+                !art.error.is_empty()
+                    || (art.film.len() == 8 && art.peaks.len() >= clip.audio.len())
+            })
+        });
         if !self.home.active
             || self.project.clips.is_empty()
-            || self.monitor.snapshot().is_some()
-                && self
-                    .media
-                    .art
-                    .values()
-                    .all(|art| art.film.len() == 8 || !art.error.is_empty())
+            || self.monitor.snapshot().is_some() && media_ready
         {
             self.capture.frames = self.capture.frames.saturating_add(1);
         }

@@ -260,6 +260,7 @@ mod history_tests {
             duration: 4_000_000_000,
             codec: "fixture".into(),
             audio: vec![],
+            audio_edits: vec![],
             adjust: Default::default(),
         });
         let held = egui::Event::PointerButton {
