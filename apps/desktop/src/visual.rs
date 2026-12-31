@@ -40,6 +40,13 @@ impl Editor {
                 "create" => self.new_form(),
                 "export" => self.output.open = true,
                 "audio" => self.tab = 1,
+                "audiobus" => {
+                    self.tab = 1;
+                    self.monitor.track = Some(1);
+                    if self.monitor.position != 1_000_000_000 {
+                        self.monitor.reset(1_000_000_000);
+                    }
+                }
                 "shortcuts" => self.shortcuts_open = true,
                 "multiselect" => {
                     self.selection = (0..self.project.clips.len()).collect();

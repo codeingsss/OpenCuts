@@ -104,6 +104,9 @@ impl Tools {
         let convert = color_filter(s);
         let (w, h) = (s.width, s.height);
         let starts = p.clip_starts();
+        let samples =
+            |ns: u64| (u128::from(ns) * u128::from(s.sample_rate)).div_ceil(1_000_000_000);
+        let total_samples = samples(p.duration());
         for (i, c) in p.clips.iter().enumerate() {
             ensure!(c.path.is_file(), "Missing media: {}", c.path.display());
             let len = format!("{:.9}", (c.end - c.start) as f64 / 1e9);
@@ -140,16 +143,16 @@ impl Tools {
             }
             for (slot, track) in audio.iter().enumerate() {
                 let hz = s.sample_rate;
-                let delay = start / 1_000_000;
-                let total = p.duration() as f64 / 1e9;
+                let delay = samples(start);
+                let clip_samples = samples(c.end - c.start);
                 let label = format!("a{i}_{slot}");
                 audio_labels[slot][i] = label.clone();
                 if *track >= c.audio.len() {
-                    graph.push_str(&format!("anullsrc=r={hz}:cl=stereo:d={total:.9},atrim=duration={total:.9},asetpts=PTS-STARTPTS[{label}];"));
+                    graph.push_str(&format!("anullsrc=r={hz}:cl=stereo,atrim=end_sample={total_samples},asetpts=PTS-STARTPTS[{label}];"));
                 } else {
                     let edit = c.audio_edits.get(*track).copied().unwrap_or_default();
                     let gain_db = c.adjust.gain_db.saturating_add(edit.gain_db).clamp(-90, 24);
-                    let gain = if c.adjust.mute || edit.mute {
+                    let gain = if c.adjust.mute || edit.mute || p.audio_track_muted(*track) {
                         "volume=0,".into()
                     } else if gain_db != 0 {
                         format!("volume={gain_db}dB,")
@@ -159,9 +162,12 @@ impl Tools {
                     let pan = if edit.pan == 0 {
                         String::new()
                     } else {
-                        format!("stereotools=balance_out={:.2},", edit.pan as f32 / 100.)
+                        let position = edit.pan as f32 / 100.;
+                        let left = (1. - position).min(1.);
+                        let right = (1. + position).min(1.);
+                        format!("pan=stereo|c0={left:.3}*c0|c1={right:.3}*c1,")
                     };
-                    graph.push_str(&format!("[{i}:a:{track}]{gain}aresample={hz}:async=1:first_pts=0,aformat=channel_layouts=stereo,{pan}apad,atrim=duration={len},adelay={delay}:all=1,apad,atrim=duration={total:.9},asetpts=PTS-STARTPTS[{label}];"));
+                    graph.push_str(&format!("[{i}:a:{track}]asetpts=PTS-STARTPTS,{gain}aresample={hz}:async=1:first_pts=0,aformat=channel_layouts=stereo,{pan}apad,atrim=end_sample={clip_samples},asetpts=PTS-STARTPTS,adelay={delay}S:all=1,apad,atrim=end_sample={total_samples}[{label}];"));
                 }
             }
         }
@@ -220,11 +226,16 @@ impl Tools {
             graph.pop();
         }
         for (j, labels) in audio_labels.iter().enumerate() {
+            let total = p.duration() as f64 / 1e9;
+            graph.push_str(&format!(
+                ";anullsrc=r={}:cl=stereo:d={total:.9}[abase{j}]",
+                s.sample_rate
+            ));
             let inputs = labels
                 .iter()
                 .map(|label| format!("[{label}]"))
                 .collect::<String>();
-            graph.push_str(&format!(";{inputs}amix=inputs={}:duration=longest:normalize=0,atrim=duration={:.9},asetpts=PTS-STARTPTS[out{j}]",labels.len(),p.duration() as f64 / 1e9));
+            graph.push_str(&format!(";[abase{j}]{inputs}amix=inputs={}:duration=longest:normalize=0,atrim=end_sample={total_samples},asetpts=PTS-STARTPTS[out{j}]",labels.len()+1));
         }
         cmd.args(["-filter_complex", &graph]);
         Ok(cmd)

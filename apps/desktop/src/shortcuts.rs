@@ -48,10 +48,12 @@ pub enum Action {
     ToggleSlideTool,
     ToggleTrackLock,
     ToggleTrackVisibility,
+    ToggleAudioTrackMute,
+    ToggleAudioTrackSolo,
 }
 
 impl Action {
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 45] = [
         Self::NewProject,
         Self::Save,
         Self::SaveCopy,
@@ -95,6 +97,8 @@ impl Action {
         Self::ToggleSlideTool,
         Self::ToggleTrackLock,
         Self::ToggleTrackVisibility,
+        Self::ToggleAudioTrackMute,
+        Self::ToggleAudioTrackSolo,
     ];
 
     pub fn label(self) -> &'static str {
@@ -142,6 +146,8 @@ impl Action {
             Self::ToggleSlideTool => "슬라이드 편집 도구 전환",
             Self::ToggleTrackLock => "선택 클립의 영상 트랙 잠금 전환",
             Self::ToggleTrackVisibility => "선택 클립의 영상 트랙 표시 전환",
+            Self::ToggleAudioTrackMute => "현재 오디오 스트림 전체 음소거 전환",
+            Self::ToggleAudioTrackSolo => "현재 오디오 스트림 Solo 전환",
         }
     }
 }
@@ -324,6 +330,24 @@ impl Default for Shortcuts {
                         command: true,
                         shift: true,
                         alt: false,
+                    },
+                ),
+                (
+                    ToggleAudioTrackMute,
+                    Binding {
+                        key: "M".into(),
+                        command: true,
+                        shift: false,
+                        alt: true,
+                    },
+                ),
+                (
+                    ToggleAudioTrackSolo,
+                    Binding {
+                        key: "S".into(),
+                        command: true,
+                        shift: false,
+                        alt: true,
                     },
                 ),
             ]),
@@ -529,6 +553,14 @@ mod tests {
         assert_eq!(
             shortcuts.binding(Action::ToggleTrackVisibility).display(),
             "Ctrl+Shift+H"
+        );
+        assert_eq!(
+            shortcuts.binding(Action::ToggleAudioTrackMute).display(),
+            "Ctrl+Alt+M"
+        );
+        assert_eq!(
+            shortcuts.binding(Action::ToggleAudioTrackSolo).display(),
+            "Ctrl+Alt+S"
         );
         assert_eq!(parse_key("ArrowRight"), Some(Key::ArrowRight));
         assert_eq!(parse_key("F12"), Some(Key::F12));

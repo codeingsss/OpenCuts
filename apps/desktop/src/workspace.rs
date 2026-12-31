@@ -896,6 +896,34 @@ impl Editor {
                     self.edit(Command::SetTrackState { track, state });
                 }
             }
+            if let Some(track) = self.monitor.track
+                && self
+                    .project
+                    .clips
+                    .iter()
+                    .any(|clip| clip.audio.len() > track)
+            {
+                if self.shortcut_pressed(ctx, Action::ToggleAudioTrackMute) {
+                    let mut state = self
+                        .project
+                        .audio_tracks
+                        .get(track)
+                        .copied()
+                        .unwrap_or_default();
+                    state.mute = !state.mute;
+                    self.edit(Command::SetAudioTrackState { track, state });
+                }
+                if self.shortcut_pressed(ctx, Action::ToggleAudioTrackSolo) {
+                    let mut state = self
+                        .project
+                        .audio_tracks
+                        .get(track)
+                        .copied()
+                        .unwrap_or_default();
+                    state.solo = !state.solo;
+                    self.edit(Command::SetAudioTrackState { track, state });
+                }
+            }
             if self.shortcut_pressed(ctx, Action::ToggleMute) && !self.selection.is_empty() {
                 let mute = self
                     .selection
@@ -1117,18 +1145,20 @@ mod shortcut_tests {
                 end: 1_000_000_000,
                 duration: 1_000_000_000,
                 codec: "fixture".into(),
-                audio: vec![],
+                audio: vec!["Mix".into(), "Mic".into()],
                 audio_edits: vec![],
                 adjust: Adjust::default(),
             }],
             ..Default::default()
         };
         editor.selection = vec![0];
-        let press = |editor: &mut Editor, key, shift| {
+        editor.monitor.track = Some(1);
+        let press = |editor: &mut Editor, key, shift, alt| {
             let modifiers = Modifiers {
                 ctrl: true,
                 command: true,
                 shift,
+                alt,
                 ..Default::default()
             };
             let input = RawInput {
@@ -1145,11 +1175,15 @@ mod shortcut_tests {
             };
             let _ = ctx.run(input, |ctx| editor.workspace(ctx));
         };
-        press(&mut editor, Key::L, false);
+        press(&mut editor, Key::L, false, false);
         assert!(editor.project.tracks[1].locked);
-        press(&mut editor, Key::H, true);
+        press(&mut editor, Key::H, true, false);
         assert!(!editor.project.tracks[1].visible);
-        assert_eq!(editor.undo.len(), 2);
+        press(&mut editor, Key::M, false, true);
+        assert!(editor.project.audio_tracks[1].mute);
+        press(&mut editor, Key::S, false, true);
+        assert!(editor.project.audio_tracks[1].solo);
+        assert_eq!(editor.undo.len(), 4);
     }
 }
 fn ui_take_import(ctx: &egui::Context) -> bool {

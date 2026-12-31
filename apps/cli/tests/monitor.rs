@@ -1,5 +1,5 @@
 use anyhow::{Result, ensure};
-use opencuts_core::AudioEdit;
+use opencuts_core::{AudioEdit, AudioTrackState};
 use opencuts_core::{Command, Project};
 use opencuts_media::{
     Tools,
@@ -86,6 +86,77 @@ fn two_cuts() -> Result<()> {
     let isolated = receive(tools.monitor(&p, 1)?)?.concat();
     assert_eq!(isolated.len(), 48000 * 4);
     assert!(isolated.iter().any(|sample| *sample != 0));
+    let first_muted = p.apply(Command::AudioAdjust {
+        index: 0,
+        track: 1,
+        value: AudioEdit {
+            mute: true,
+            ..Default::default()
+        },
+    })?;
+    let first_muted_pcm = receive(tools.monitor(&first_muted, 1)?)?.concat();
+    let shifted_only = Project::default()
+        .apply(Command::Append(p.clips[1].clone()))?
+        .apply(Command::Place {
+            index: 0,
+            track: 0,
+            start: 500_000_000,
+        })?;
+    let shifted_pcm = receive(tools.monitor(&shifted_only, 1)?)?.concat();
+    assert!(
+        shifted_pcm[..48_000 * 2].iter().all(|sample| *sample == 0),
+        "shifted first nonzero byte at {}",
+        shifted_pcm
+            .iter()
+            .position(|sample| *sample != 0)
+            .unwrap_or(usize::MAX)
+    );
+    assert!(
+        first_muted_pcm[..48_000 * 2]
+            .iter()
+            .all(|sample| *sample == 0),
+        "first nonzero byte at {}",
+        first_muted_pcm
+            .iter()
+            .position(|sample| *sample != 0)
+            .unwrap_or(usize::MAX)
+    );
+    let bus_muted = p.apply(Command::SetAudioTrackState {
+        track: 1,
+        state: AudioTrackState {
+            mute: true,
+            solo: false,
+        },
+    })?;
+    let silent_pcm = receive(tools.monitor(&bus_muted, 1)?)?.concat();
+    assert_eq!(silent_pcm.len(), isolated.len());
+    assert!(silent_pcm.iter().all(|sample| *sample == 0));
+    let bus_solo = p.apply(Command::SetAudioTrackState {
+        track: 0,
+        state: AudioTrackState {
+            mute: false,
+            solo: true,
+        },
+    })?;
+    let other_silent = receive(tools.monitor(&bus_solo, 1)?)?.concat();
+    assert!(other_silent.iter().all(|sample| *sample == 0));
+    let bus_wav = dir.path().join("bus-muted.wav");
+    tools.render(
+        &bus_muted,
+        &opencuts_media::Settings {
+            tracks: vec![1],
+            ..Default::default()
+        },
+        &bus_wav,
+    )?;
+    let bus_pcm = Process::new(tools.0.join("ffmpeg"))
+        .args(["-v", "error", "-i"])
+        .arg(&bus_wav)
+        .args(["-f", "s16le", "-ac", "2", "-ar", "48000", "pipe:1"])
+        .output()?;
+    ensure!(bus_pcm.status.success(), "Cannot decode bus-mute export");
+    assert_eq!(bus_pcm.stdout.len(), isolated.len());
+    assert!(bus_pcm.stdout.iter().all(|sample| *sample == 0));
     let louder = p.apply(Command::AudioAdjust {
         index: 0,
         track: 1,
@@ -96,13 +167,16 @@ fn two_cuts() -> Result<()> {
         },
     })?;
     let louder_pcm = receive(tools.monitor(&louder, 1)?)?.concat();
+    let one_base = receive(tools.monitor(&p.interval(0, 500_000_000)?, 1)?)?.concat();
+    let one_loud = receive(tools.monitor(&louder.interval(0, 500_000_000)?, 1)?)?.concat();
     let peak = |pcm: &[u8]| {
         pcm.chunks_exact(2)
             .map(|pair| i16::from_le_bytes([pair[0], pair[1]]).unsigned_abs())
             .max()
             .unwrap_or_default()
     };
-    assert!(peak(&louder_pcm) as f32 > peak(&isolated) as f32 * 1.8);
+    assert_eq!(louder_pcm.len(), isolated.len());
+    assert!(peak(&one_loud) as f32 > peak(&one_base) as f32 * 1.8);
     let panned = p.apply(Command::AudioAdjust {
         index: 0,
         track: 1,
@@ -123,7 +197,10 @@ fn two_cuts() -> Result<()> {
     };
     let left = channel_peak(&panned_pcm, 0);
     let right = channel_peak(&panned_pcm, 1);
-    assert!(right > 0 && (left as f32) < right as f32 * 0.1);
+    assert!(
+        right > 0 && (left as f32) < right as f32 * 0.1,
+        "pan peaks: left {left}, right {right}"
+    );
     let pan_wav = dir.path().join("isolated-pan.wav");
     tools.render(
         &panned,

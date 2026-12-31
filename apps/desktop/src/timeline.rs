@@ -7,7 +7,7 @@ use crate::{
 use eframe::egui::{
     self, Align2, Color32 as C, FontId, Pos2, Rect, Stroke, StrokeKind, pos2, vec2,
 };
-use opencuts_core::{Command, MediaKind, Project, TrackState};
+use opencuts_core::{AudioTrackState, Command, MediaKind, Project, TrackState};
 #[derive(Clone, Copy)]
 enum Drag {
     In(usize),
@@ -51,7 +51,7 @@ impl Default for Timeline {
             selection_press: None,
             anchor: 0.,
             zoom: 96.,
-            tracks: 4,
+            tracks: 2,
             snap: true,
             rolling: false,
             slipping: false,
@@ -302,6 +302,53 @@ impl Timeline {
                             format!("A{}", track + 1),
                             MUTED,
                         );
+                        let state = p.audio_tracks.get(track).copied().unwrap_or_default();
+                        let y = labels.top() + video_bottom + 7. + audio_height * track as f32;
+                        let mute_rect =
+                            Rect::from_min_size(pos2(labels.left() + 31., y), vec2(21., 16.));
+                        if ui
+                            .put(
+                                mute_rect,
+                                egui::Button::new("M").small().fill(if state.mute {
+                                    C::from_rgb(130, 59, 65)
+                                } else {
+                                    C::from_rgb(35, 40, 49)
+                                }),
+                            )
+                            .on_hover_text("이 오디오 스트림 전체 음소거 전환")
+                            .clicked()
+                        {
+                            action = Some(Command::SetAudioTrackState {
+                                track,
+                                state: AudioTrackState {
+                                    mute: !state.mute,
+                                    ..state
+                                },
+                            });
+                        }
+                        let solo_rect =
+                            Rect::from_min_size(pos2(labels.left() + 56., y), vec2(21., 16.));
+                        if ui
+                            .put(
+                                solo_rect,
+                                egui::Button::new("S").small().fill(if state.solo {
+                                    C::from_rgb(34, 128, 123)
+                                } else {
+                                    C::from_rgb(35, 40, 49)
+                                }),
+                            )
+                            .on_hover_text("이 오디오 스트림을 Solo 재생에 포함/제외")
+                            .clicked()
+                        {
+                            m.track = Some(track);
+                            action = Some(Command::SetAudioTrackState {
+                                track,
+                                state: AudioTrackState {
+                                    solo: !state.solo,
+                                    ..state
+                                },
+                            });
+                        }
                     }
                     egui::ScrollArea::horizontal()
                         .id_salt("sequence")
@@ -1248,6 +1295,77 @@ mod tests {
     }
 
     #[test]
+    fn audio_header_buttons_emit_bus_commands() {
+        let ctx = egui::Context::default();
+        let mut lane = Timeline::default();
+        let mut project = Project::default();
+        project.clips.push(opencuts_core::Clip {
+            timeline_start: Some(0),
+            track: 0,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable"),
+            start: 0,
+            end: 1_000_000_000,
+            duration: 1_000_000_000,
+            codec: "fixture".into(),
+            audio: vec!["Mix".into(), "Mic".into()],
+            audio_edits: vec![],
+            adjust: Default::default(),
+        });
+        let mut selected = 0;
+        let mut selection = vec![0];
+        let mut monitor = Monitor::default();
+        let bin = Bin::default();
+        let mut frame = |events: Vec<Event>| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 500.))),
+                events,
+                ..Default::default()
+            };
+            let mut action = None;
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    action = lane.draw(
+                        ui,
+                        &project,
+                        &mut selected,
+                        &mut selection,
+                        &mut monitor,
+                        &bin,
+                    );
+                });
+            });
+            action
+        };
+        let click = |x, y, pressed| {
+            let pos = pos2(x, y);
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        };
+        frame(vec![]);
+        frame(click(50., 202., true));
+        let mute = frame(click(50., 202., false));
+        assert!(matches!(
+            mute,
+            Some(Command::SetAudioTrackState { track: 0, state }) if state.mute && !state.solo
+        ));
+        frame(click(75., 246., true));
+        let solo = frame(click(75., 246., false));
+        assert!(matches!(
+            solo,
+            Some(Command::SetAudioTrackState { track: 1, state }) if !state.mute && state.solo
+        ));
+        assert_eq!(monitor.track, Some(1));
+    }
+
+    #[test]
     fn roll_tool_shortcut_toggles_the_edit_mode() {
         let ctx = egui::Context::default();
         let mut lane = Timeline::default();
@@ -1763,7 +1881,10 @@ mod tests {
     #[test]
     fn clicking_an_overlapping_lane_selects_its_clip_without_seeking() {
         let ctx = egui::Context::default();
-        let mut lane = Timeline::default();
+        let mut lane = Timeline {
+            tracks: 3,
+            ..Default::default()
+        };
         let mut selected = 0;
         let mut selection = vec![0];
         let mut monitor = Monitor::default();

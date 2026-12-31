@@ -184,6 +184,28 @@ impl Settings {
     }
     pub(crate) fn video_args(&self, cmd: &mut Command) {
         cmd.args(["-c:v", &self.encoder, "-pix_fmt", &self.pixel]);
+        let mut x265_params = Vec::new();
+        let tags = match self.color.as_str() {
+            "BT.709" => Some(("bt709", "bt709", "bt709")),
+            "BT.2020 PQ" => Some(("bt2020nc", "smpte2084", "bt2020")),
+            "BT.2020 HLG" => Some(("bt2020nc", "arib-std-b67", "bt2020")),
+            _ => None,
+        };
+        if let Some((matrix, transfer, primaries)) = tags {
+            cmd.args([
+                "-colorspace",
+                matrix,
+                "-color_trc",
+                transfer,
+                "-color_primaries",
+                primaries,
+            ]);
+            if self.encoder == "libx265" {
+                x265_params.push(format!(
+                    "colorprim={primaries}:transfer={transfer}:colormatrix={matrix}"
+                ));
+            }
+        }
         let rate = format!("{}k", self.bitrate);
         match self.mode.as_str() {
             "CQ" => {
@@ -208,11 +230,14 @@ impl Settings {
                 ]);
                 if self.encoder == "libx264" {
                     cmd.args(["-x264-params", "nal-hrd=cbr"]);
-                } else {
-                    cmd.args(["-x265-params", "strict-cbr=1"]);
+                } else if self.encoder == "libx265" {
+                    x265_params.push("strict-cbr=1".into());
                 }
             }
             _ => (),
+        }
+        if !x265_params.is_empty() {
+            cmd.args(["-x265-params", &x265_params.join(":")]);
         }
     }
 }

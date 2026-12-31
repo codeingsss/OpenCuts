@@ -83,6 +83,17 @@ pub struct Project {
     /// Video lane controls. Old projects default every lane to visible and unlocked.
     #[serde(default, skip_serializing_if = "all_tracks_default")]
     pub tracks: [TrackState; 8],
+    /// Per-stream audio bus controls, indexed by source audio ordinal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_tracks: Vec<AudioTrackState>,
+}
+
+/// Project-wide mute and solo state for one audio stream ordinal.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AudioTrackState {
+    pub mute: bool,
+    pub solo: bool,
 }
 
 /// Per-video-lane edit protection and video visibility.
@@ -111,6 +122,7 @@ impl Default for Project {
             version: 1,
             clips: vec![],
             tracks: [TrackState::default(); 8],
+            audio_tracks: vec![],
         }
     }
 }
@@ -215,6 +227,11 @@ pub enum Command {
         track: u8,
         state: TrackState,
     },
+    /// Set project-wide audio stream mute and solo controls. Track is zero-based.
+    SetAudioTrackState {
+        track: usize,
+        state: AudioTrackState,
+    },
 }
 
 impl Project {
@@ -308,6 +325,12 @@ impl Project {
             .get(usize::from(track))
             .is_some_and(|state| state.locked)
     }
+    /// Whether one audio stream ordinal is silent after project bus controls.
+    pub fn audio_track_muted(&self, track: usize) -> bool {
+        self.audio_tracks.get(track).is_some_and(|state| state.mute)
+            || self.audio_tracks.iter().any(|state| state.solo)
+                && !self.audio_tracks.get(track).is_some_and(|state| state.solo)
+    }
     /// Map timeline nanoseconds to a clip index and absolute source nanoseconds.
     /// An exact edit boundary belongs to the clip on its right.
     pub fn locate(&self, time: u64) -> Option<(usize, u64)> {
@@ -333,6 +356,7 @@ impl Project {
         ensure!(start < end, "End must be after start");
         let mut result = Project {
             tracks: self.tracks,
+            audio_tracks: self.audio_tracks.clone(),
             ..Default::default()
         };
         let starts = self.clip_starts();
@@ -860,6 +884,19 @@ impl Project {
                     .get_mut(usize::from(track))
                     .ok_or_else(|| anyhow::anyhow!("Timeline supports tracks V1 through V8"))?;
                 *slot = state;
+            }
+            Command::SetAudioTrackState { track, state } => {
+                ensure!(
+                    self.clips.iter().any(|clip| clip.audio.len() > track),
+                    "Audio track A{} is unavailable",
+                    track + 1
+                );
+                next.audio_tracks
+                    .resize(track + 1, AudioTrackState::default());
+                next.audio_tracks[track] = state;
+                while next.audio_tracks.last() == Some(&AudioTrackState::default()) {
+                    next.audio_tracks.pop();
+                }
             }
         }
         next.validate()?;
@@ -1623,6 +1660,63 @@ mod tests {
         assert_eq!(portion.locate(0), Some((0, 500_000_000)));
         let restored: Project = serde_json::from_slice(&serde_json::to_vec(&project)?)?;
         assert_eq!(restored, project);
+        Ok(())
+    }
+
+    #[test]
+    fn audio_bus_mute_and_solo_survive_project_round_trip() -> Result<()> {
+        let legacy: Project = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "clips": []
+        }))?;
+        assert!(legacy.audio_tracks.is_empty());
+        let clip = Clip {
+            timeline_start: Some(0),
+            track: 0,
+            kind: MediaKind::Video,
+            path: std::env::current_exe()?,
+            start: 0,
+            end: 1_000_000_000,
+            duration: 1_000_000_000,
+            codec: "fixture".into(),
+            audio: vec!["Mix".into(), "Mic".into()],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        let project = legacy.apply(Command::Append(clip))?;
+        assert!(
+            project
+                .apply(Command::SetAudioTrackState {
+                    track: 2,
+                    state: AudioTrackState {
+                        mute: true,
+                        solo: false
+                    }
+                })
+                .is_err()
+        );
+        let muted = project.apply(Command::SetAudioTrackState {
+            track: 0,
+            state: AudioTrackState {
+                mute: true,
+                solo: false,
+            },
+        })?;
+        assert!(muted.audio_track_muted(0));
+        assert!(!muted.audio_track_muted(1));
+        let soloed = muted.apply(Command::SetAudioTrackState {
+            track: 1,
+            state: AudioTrackState {
+                mute: false,
+                solo: true,
+            },
+        })?;
+        assert!(soloed.audio_track_muted(0));
+        assert!(!soloed.audio_track_muted(1));
+        let interval = soloed.interval(100_000_000, 900_000_000)?;
+        assert_eq!(interval.audio_tracks, soloed.audio_tracks);
+        let restored: Project = serde_json::from_slice(&serde_json::to_vec(&soloed)?)?;
+        assert_eq!(restored, soloed);
         Ok(())
     }
 }
