@@ -437,6 +437,8 @@ impl Timeline {
                                             &mut self.selection_anchor,
                                             hit,
                                             modifiers,
+                                            p,
+                                            &starts,
                                         );
                                     }
                                     self.locked_drag = selection.iter().find_map(|index| {
@@ -603,6 +605,8 @@ impl Timeline {
                                             &mut self.selection_anchor,
                                             index,
                                             ui.input(|input| input.modifiers),
+                                            p,
+                                            &starts,
                                         );
                                     }
                                 } else {
@@ -1211,17 +1215,45 @@ fn update_selection(
     anchor: &mut Option<usize>,
     index: usize,
     modifiers: egui::Modifiers,
+    project: &Project,
+    starts: &[u64],
 ) {
     if modifiers.shift {
-        let from = anchor.unwrap_or(*selected).min(index);
-        let to = anchor.unwrap_or(*selected).max(index);
-        *selection = (from..=to).collect();
+        let base = (*anchor)
+            .filter(|value| *value < project.clips.len())
+            .unwrap_or({
+                if *selected < project.clips.len() {
+                    *selected
+                } else {
+                    index
+                }
+            });
+        let from = starts[base].min(starts[index]);
+        let to = starts[base].max(starts[index]);
+        let first_track = project.clips[base].track.min(project.clips[index].track);
+        let last_track = project.clips[base].track.max(project.clips[index].track);
+        *selection = project
+            .clips
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, clip)| {
+                (first_track <= clip.track
+                    && clip.track <= last_track
+                    && from <= starts[slot]
+                    && starts[slot] <= to)
+                    .then_some(slot)
+            })
+            .collect();
         *selected = index;
+        *anchor = Some(base);
     } else if modifiers.command {
         if let Some(position) = selection.iter().position(|item| *item == index) {
             selection.remove(position);
             if *selected == index {
                 *selected = selection.last().copied().unwrap_or(index);
+            }
+            if *anchor == Some(index) {
+                *anchor = selection.last().copied();
             }
         } else {
             selection.push(index);
@@ -1473,6 +1505,51 @@ mod tests {
         );
         assert_eq!(selection, [0, 1]);
         assert_eq!(monitor.position, 750_000_000);
+    }
+
+    #[test]
+    fn shift_click_selects_by_timeline_position_instead_of_import_order() {
+        let source = std::env::current_exe().expect("test executable");
+        let clip = |track, start| opencuts_core::Clip {
+            timeline_start: Some(start),
+            track,
+            kind: MediaKind::Video,
+            path: source.clone(),
+            start: 0,
+            end: 500_000_000,
+            duration: 500_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Default::default(),
+        };
+        let project = Project {
+            clips: vec![
+                clip(0, 2_000_000_000),
+                clip(1, 1_000_000_000),
+                clip(0, 0),
+                clip(0, 1_000_000_000),
+            ],
+            ..Default::default()
+        };
+        let mut selected = 2;
+        let mut selection = vec![2];
+        let mut anchor = Some(2);
+        update_selection(
+            &mut selected,
+            &mut selection,
+            &mut anchor,
+            0,
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+            &project,
+            &project.clip_starts(),
+        );
+        assert_eq!(selection, [0, 2, 3]);
+        assert_eq!(selected, 0);
+        assert_eq!(anchor, Some(2));
     }
 
     #[test]
@@ -2153,6 +2230,7 @@ mod tests {
             &mut monitor,
         );
         assert_eq!(selection, [1]);
+        assert_eq!(lane.selection_anchor, Some(1));
         let blank = pos2(second_lane.center().x, second_lane.center().y + 76.);
         let clear = |pressed| {
             vec![
