@@ -176,6 +176,15 @@ pub enum Command {
         index: usize,
         start: u64,
     },
+    /// Move the middle of three touching clips to an absolute timeline start
+    /// in nanoseconds. The middle source window and the outer timeline edges
+    /// stay fixed; both neighboring source ranges change by the same offset.
+    Slide {
+        left: usize,
+        middle: usize,
+        right: usize,
+        start: u64,
+    },
 }
 
 impl Project {
@@ -712,6 +721,85 @@ impl Project {
                 ensure!(end <= clip.duration, "Slip exceeds available source media");
                 clip.start = start;
                 clip.end = end;
+            }
+            Command::Slide {
+                left,
+                middle,
+                right,
+                start,
+            } => {
+                ensure!(
+                    left != middle && middle != right && left != right,
+                    "Slide needs three different clips"
+                );
+                let before = clips
+                    .get(left)
+                    .ok_or_else(|| anyhow::anyhow!("Missing left clip"))?;
+                let center = clips
+                    .get(middle)
+                    .ok_or_else(|| anyhow::anyhow!("Missing middle clip"))?;
+                let after = clips
+                    .get(right)
+                    .ok_or_else(|| anyhow::anyhow!("Missing right clip"))?;
+                ensure!(
+                    before.track == center.track && center.track == after.track,
+                    "Sliding clips must share a track"
+                );
+                let track = center.track;
+                let left_start = positions[left];
+                let middle_start = positions[middle];
+                let right_start = positions[right];
+                ensure!(
+                    left_start
+                        .checked_add(before.end - before.start)
+                        .is_some_and(|end| end == middle_start)
+                        && middle_start
+                            .checked_add(center.end - center.start)
+                            .is_some_and(|end| end == right_start),
+                    "Sliding clips must touch on both sides"
+                );
+                let right_end = right_start
+                    .checked_add(after.end - after.start)
+                    .ok_or_else(|| anyhow::anyhow!("Sequence too long"))?;
+                let delta = start as i128 - middle_start as i128;
+                let left_source_end = before.end as i128 + delta;
+                let right_source_start = after.start as i128 + delta;
+                ensure!(
+                    left_source_end > before.start as i128
+                        && left_source_end <= before.duration as i128
+                        && right_source_start >= 0
+                        && right_source_start < after.end as i128,
+                    "Slide exceeds available source media"
+                );
+                let new_right_start = start
+                    .checked_add(center.end - center.start)
+                    .ok_or_else(|| anyhow::anyhow!("Sequence too long"))?;
+                ensure!(
+                    left_start < start && new_right_start < right_end,
+                    "Slide leaves the three-clip range"
+                );
+                for (index, other) in clips.iter().enumerate() {
+                    if index == left || index == middle || index == right || other.track != track {
+                        continue;
+                    }
+                    let other_start = positions[index];
+                    let other_end = other_start
+                        .checked_add(other.end - other.start)
+                        .ok_or_else(|| anyhow::anyhow!("Sequence too long"))?;
+                    ensure!(
+                        other_end <= left_start || other_start >= right_end,
+                        "Sliding group overlaps another clip on the same track"
+                    );
+                }
+                for (index, clip) in clips.iter_mut().enumerate() {
+                    if clip.track == track && clip.timeline_start.is_none() {
+                        clip.timeline_start = Some(positions[index]);
+                    }
+                }
+                clips[left].end = left_source_end as u64;
+                clips[middle].timeline_start = Some(start);
+                clips[right].start = right_source_start as u64;
+                clips[right].timeline_start = Some(new_right_start);
             }
         }
         next.validate()?;
@@ -1267,6 +1355,73 @@ mod tests {
         assert_eq!(slipped.clips[0].audio, ["Mic"]);
         assert!(project.apply(Command::Slip { index: 0, start: 4 }).is_err());
         assert!(project.apply(Command::Slip { index: 3, start: 0 }).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn sliding_moves_middle_and_trims_neighbors_without_moving_outer_edges() -> Result<()> {
+        let make = |track, timeline_start, start, end, duration| Clip {
+            timeline_start,
+            track,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable path"),
+            start,
+            end,
+            duration,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        let project = Project::default()
+            .apply(Command::Append(make(0, None, 1, 4, 6)))?
+            .apply(Command::Append(make(0, None, 0, 2, 2)))?
+            .apply(Command::Append(make(0, None, 2, 5, 7)))?
+            .apply(Command::Append(make(0, None, 0, 1, 1)))?
+            .apply(Command::Append(make(1, Some(2), 0, 2, 2)))?;
+        let right = project.apply(Command::Slide {
+            left: 0,
+            middle: 1,
+            right: 2,
+            start: 4,
+        })?;
+        assert_eq!(right.clip_starts(), [0, 4, 6, 8, 2]);
+        assert_eq!((right.clips[0].end, right.clips[2].start), (5, 3));
+        assert_eq!((right.clips[1].start, right.clips[1].end), (0, 2));
+        assert_eq!(right.duration(), project.duration());
+        assert_eq!(right.clips[4], project.clips[4]);
+
+        let left = project.apply(Command::Slide {
+            left: 0,
+            middle: 1,
+            right: 2,
+            start: 2,
+        })?;
+        assert_eq!(left.clip_starts(), [0, 2, 4, 8, 2]);
+        assert_eq!((left.clips[0].end, left.clips[2].start), (3, 1));
+        for (a, b, c, start) in [(0, 1, 2, 0), (0, 1, 2, 6), (0, 4, 2, 4), (0, 1, 3, 4)] {
+            assert!(
+                project
+                    .apply(Command::Slide {
+                        left: a,
+                        middle: b,
+                        right: c,
+                        start,
+                    })
+                    .is_err()
+            );
+        }
+        let overlap = project.apply(Command::Append(make(0, Some(1), 0, 1, 1)))?;
+        assert!(
+            overlap
+                .apply(Command::Slide {
+                    left: 0,
+                    middle: 1,
+                    right: 2,
+                    start: 4,
+                })
+                .is_err()
+        );
         Ok(())
     }
 }

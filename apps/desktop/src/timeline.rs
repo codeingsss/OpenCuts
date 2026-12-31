@@ -13,8 +13,16 @@ enum Drag {
     In(usize),
     Out(usize),
     Move(usize),
-    Roll { left: usize, right: usize },
+    Roll {
+        left: usize,
+        right: usize,
+    },
     Slip(usize),
+    Slide {
+        left: usize,
+        middle: usize,
+        right: usize,
+    },
 }
 pub struct Timeline {
     drag: Option<Drag>,
@@ -28,6 +36,8 @@ pub struct Timeline {
     snap: bool,
     rolling: bool,
     slipping: bool,
+    sliding: bool,
+    slide_blocked: bool,
     fit: bool,
 }
 impl Default for Timeline {
@@ -44,6 +54,8 @@ impl Default for Timeline {
             snap: true,
             rolling: false,
             slipping: false,
+            sliding: false,
+            slide_blocked: false,
             fit: true,
         }
     }
@@ -57,6 +69,11 @@ impl Timeline {
     #[cfg(feature = "ui-check")]
     pub(crate) fn show_slipping_for_visual_check(&mut self) {
         self.slipping = true;
+    }
+
+    #[cfg(feature = "ui-check")]
+    pub(crate) fn show_sliding_for_visual_check(&mut self) {
+        self.sliding = true;
     }
 
     fn snap_time(
@@ -138,6 +155,7 @@ impl Timeline {
         }
         if self.rolling {
             self.slipping = false;
+            self.sliding = false;
         }
         let slip = ui
             .toggle_value(&mut self.slipping, "슬립")
@@ -148,6 +166,18 @@ impl Timeline {
         }
         if self.slipping {
             self.rolling = false;
+            self.sliding = false;
+        }
+        let slide = ui
+            .toggle_value(&mut self.sliding, "슬라이드")
+            .on_hover_text("가운데 클립의 위치를 옮기고 양옆 클립의 경계를 함께 조정합니다.")
+            .changed();
+        if !slide && keys && ui.input(|i| shortcuts.matches(Action::ToggleSlideTool, i)) {
+            self.sliding = !self.sliding;
+        }
+        if self.sliding {
+            self.rolling = false;
+            self.slipping = false;
         }
         if ui
             .add_enabled(self.tracks < 8, egui::Button::new("+ V"))
@@ -291,6 +321,7 @@ impl Timeline {
                                     let modifiers = ui.input(|input| input.modifiers);
                                     if selection.contains(&hit)
                                         && !self.slipping
+                                        && !self.sliding
                                         && !modifiers.command
                                         && !modifiers.shift
                                     {
@@ -338,7 +369,39 @@ impl Timeline {
                                     {
                                         self.drag = Some(Drag::Slip(hit));
                                     }
-                                    if self.drag.is_none() {
+                                    if self.drag.is_none()
+                                        && self.sliding
+                                        && selection.len() == 1
+                                        && selection.contains(&hit)
+                                    {
+                                        let clip = &p.clips[hit];
+                                        let from = starts[hit];
+                                        let to = from + clip.end - clip.start;
+                                        let left = p.clips.iter().enumerate().find_map(|(i, c)| {
+                                            (i != hit
+                                                && c.track == clip.track
+                                                && starts[i].saturating_add(c.end - c.start)
+                                                    == from)
+                                                .then_some(i)
+                                        });
+                                        let right =
+                                            p.clips.iter().enumerate().find_map(|(i, c)| {
+                                                (i != hit
+                                                    && c.track == clip.track
+                                                    && starts[i] == to)
+                                                    .then_some(i)
+                                            });
+                                        if let (Some(left), Some(right)) = (left, right) {
+                                            self.drag = Some(Drag::Slide {
+                                                left,
+                                                middle: hit,
+                                                right,
+                                            });
+                                        } else {
+                                            self.slide_blocked = true;
+                                        }
+                                    }
+                                    if self.drag.is_none() && !self.slide_blocked {
                                         for (i, c) in p.clips.iter().enumerate() {
                                             let from = starts[i];
                                             let to = from + (c.end - c.start);
@@ -389,6 +452,7 @@ impl Timeline {
                             }
                             if duration > 0
                                 && self.drag.is_none()
+                                && !self.slide_blocked
                                 && self.marquee.is_none()
                                 && (response.clicked() || response.dragged())
                                 && let Some(pointer) = response.interact_pointer_pos()
@@ -661,6 +725,7 @@ impl Timeline {
                                 let slot = match drag {
                                     Drag::In(i) | Drag::Out(i) | Drag::Move(i) | Drag::Slip(i) => i,
                                     Drag::Roll { left, .. } => left,
+                                    Drag::Slide { middle, .. } => middle,
                                 };
                                 if let Some(c) = p.clips.get(slot) {
                                     let distance = pointer.x - self.anchor;
@@ -811,6 +876,41 @@ impl Timeline {
                                                 format!("슬립   {:.3}s", start as f64 / 1e9),
                                             )
                                         }
+                                        Drag::Slide {
+                                            left,
+                                            middle,
+                                            right,
+                                        } => {
+                                            let before = &p.clips[left];
+                                            let after = &p.clips[right];
+                                            let from = starts[middle];
+                                            let min_delta = (1
+                                                - (before.end - before.start) as i128)
+                                                .max(-(after.start as i128));
+                                            let max_delta = ((before.duration - before.end)
+                                                as i128)
+                                                .min((after.end - after.start - 1) as i128);
+                                            let candidate = self.snap_time(
+                                                p,
+                                                &starts,
+                                                middle,
+                                                from.saturating_add_signed(shift),
+                                                m.position,
+                                            );
+                                            let delta = (candidate as i128 - from as i128)
+                                                .clamp(min_delta, max_delta);
+                                            let start = (from as i128 + delta) as u64;
+                                            (
+                                                Command::Slide {
+                                                    left,
+                                                    middle,
+                                                    right,
+                                                    start,
+                                                },
+                                                start,
+                                                format!("슬라이드   {:.3}s", start as f64 / 1e9),
+                                            )
+                                        }
                                     };
                                     painter.vline(
                                         x(head),
@@ -849,6 +949,9 @@ impl Timeline {
                                                 .clips
                                                 .get(*index)
                                                 .is_some_and(|clip| clip.start == *start),
+                                            Command::Slide { middle, start, .. } => {
+                                                starts.get(*middle) == Some(start)
+                                            }
                                             _ => false,
                                         };
                                         if !unchanged {
@@ -856,6 +959,17 @@ impl Timeline {
                                         }
                                     }
                                 }
+                            }
+                            if self.slide_blocked
+                                && let Some(pointer) = response.interact_pointer_pos()
+                            {
+                                painter.text(
+                                    pos2(pointer.x, top + 6.),
+                                    Align2::CENTER_TOP,
+                                    "슬라이드: 양옆에 맞닿은 클립이 필요합니다",
+                                    FontId::proportional(12.),
+                                    MINT,
+                                );
                             }
                             if let Some(origin) = self.marquee
                                 && let Some(pointer) = response.interact_pointer_pos()
@@ -913,6 +1027,7 @@ impl Timeline {
                             }
                             if !ui.input(|i| i.pointer.primary_down()) {
                                 self.drag = None;
+                                self.slide_blocked = false;
                                 self.marquee = None;
                                 self.marquee_base.clear();
                                 self.selection_press = None;
@@ -1020,6 +1135,30 @@ mod tests {
             });
         });
         assert!(lane.slipping);
+        assert!(!lane.rolling);
+        let modifiers = Modifiers {
+            shift: true,
+            ..Modifiers::NONE
+        };
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 300.))),
+            modifiers,
+            events: vec![Event::Key {
+                key: egui::Key::S,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                lane.controls(ui, &Shortcuts::default());
+            });
+        });
+        assert!(lane.sliding);
+        assert!(!lane.slipping);
         assert!(!lane.rolling);
     }
     #[test]
@@ -1280,6 +1419,194 @@ mod tests {
         let slipped = project.apply(Command::Slip { index: 0, start }).unwrap();
         assert_eq!(slipped.clip_starts(), project.clip_starts());
         assert_eq!(slipped.duration(), project.duration());
+        assert_eq!(monitor.position, 0);
+    }
+
+    #[test]
+    fn dragging_the_middle_clip_slides_both_neighbor_edges() {
+        let ctx = egui::Context::default();
+        let mut lane = Timeline {
+            sliding: true,
+            ..Default::default()
+        };
+        let mut selected = 1;
+        let mut selection = vec![1];
+        let mut monitor = Monitor::default();
+        let bin = Bin::default();
+        let make = |position, start, end, duration| opencuts_core::Clip {
+            timeline_start: Some(position),
+            track: 0,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().unwrap(),
+            start,
+            end,
+            duration,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Default::default(),
+        };
+        let project = Project {
+            clips: vec![
+                make(0, 0, 1_000_000_000, 2_000_000_000),
+                make(1_000_000_000, 0, 1_000_000_000, 1_000_000_000),
+                make(2_000_000_000, 500_000_000, 1_500_000_000, 2_000_000_000),
+            ],
+            ..Default::default()
+        };
+        let mut edit = None;
+        let mut frame = |events| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 300.))),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    edit = lane.draw(
+                        ui,
+                        &project,
+                        &mut selected,
+                        &mut selection,
+                        &mut monitor,
+                        &bin,
+                    );
+                });
+            })
+        };
+        let output = frame(vec![]);
+        let middle = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.fill == C::from_rgb(18, 128, 126) => {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .expect("selected middle clip");
+        let start = middle.center();
+        let end = start + vec2(65., 0.);
+        frame(vec![
+            Event::PointerMoved(start),
+            Event::PointerButton {
+                pos: start,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        frame(vec![Event::PointerMoved(end)]);
+        frame(vec![Event::PointerButton {
+            pos: end,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        let Some(Command::Slide {
+            left: 0,
+            middle: 1,
+            right: 2,
+            start,
+        }) = edit
+        else {
+            panic!("middle clip drag did not slide")
+        };
+        assert!(start > 1_000_000_000);
+        let moved = project
+            .apply(Command::Slide {
+                left: 0,
+                middle: 1,
+                right: 2,
+                start,
+            })
+            .unwrap();
+        assert_eq!(moved.clip_starts()[1], start);
+        assert_eq!(moved.clips[1].start, project.clips[1].start);
+        assert_eq!(moved.clips[1].end, project.clips[1].end);
+        assert_eq!(moved.duration(), project.duration());
+        assert_eq!(monitor.position, 0);
+    }
+
+    #[test]
+    fn slide_mode_does_not_move_a_clip_without_both_neighbors() {
+        let ctx = egui::Context::default();
+        let mut lane = Timeline {
+            sliding: true,
+            ..Default::default()
+        };
+        let mut selected = 0;
+        let mut selection = vec![0];
+        let mut monitor = Monitor::default();
+        let bin = Bin::default();
+        let project = Project {
+            clips: vec![opencuts_core::Clip {
+                timeline_start: Some(0),
+                track: 0,
+                kind: MediaKind::Video,
+                path: std::env::current_exe().unwrap(),
+                start: 0,
+                end: 1_000_000_000,
+                duration: 2_000_000_000,
+                codec: "fixture".into(),
+                audio: vec![],
+                audio_edits: vec![],
+                adjust: Default::default(),
+            }],
+            ..Default::default()
+        };
+        let mut frame = |events| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 300.))),
+                events,
+                ..Default::default()
+            };
+            let mut edit = None;
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    edit = lane.draw(
+                        ui,
+                        &project,
+                        &mut selected,
+                        &mut selection,
+                        &mut monitor,
+                        &bin,
+                    );
+                });
+            });
+            (output, edit)
+        };
+        let (output, _) = frame(vec![]);
+        let clip = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.fill == C::from_rgb(18, 128, 126) => {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .expect("single clip");
+        let start = clip.center();
+        let end = start + vec2(40., 0.);
+        frame(vec![
+            Event::PointerMoved(start),
+            Event::PointerButton {
+                pos: start,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        let (_, drag_edit) = frame(vec![Event::PointerMoved(end)]);
+        let (_, release_edit) = frame(vec![Event::PointerButton {
+            pos: end,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        assert!(drag_edit.is_none());
+        assert!(release_edit.is_none());
         assert_eq!(monitor.position, 0);
     }
 

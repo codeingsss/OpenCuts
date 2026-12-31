@@ -213,6 +213,88 @@ fn slipping_changes_preview_and_export_without_moving_the_clip() -> Result<()> {
 }
 
 #[test]
+#[ignore = "Requires installed FFmpeg tools and a software H.264 encoder"]
+fn sliding_shifts_two_cuts_in_preview_and_export() -> Result<()> {
+    let tools = Tools::discover()?;
+    let dir = tempfile::tempdir()?;
+    let mut clips = Vec::new();
+    for (color, seconds) in [("blue", 3), ("yellow", 1), ("red", 2)] {
+        let path = dir.path().join(format!("{color}.mp4"));
+        ensure!(
+            Process::new(tools.0.join("ffmpeg"))
+                .args(["-v", "error", "-f", "lavfi", "-i"])
+                .arg(format!("color=c={color}:s=320x180:r=30:d={seconds}"))
+                .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+                .arg(&path)
+                .status()?
+                .success(),
+            "Fixture failed"
+        );
+        clips.push(tools.probe(&path)?);
+    }
+    clips[0].end = 1_000_000_000;
+    clips[1].end = 1_000_000_000;
+    clips[2].start = 500_000_000;
+    clips[2].end = 1_500_000_000;
+    let project = Project::default()
+        .apply(Command::Append(clips.remove(0)))?
+        .apply(Command::Append(clips.remove(0)))?
+        .apply(Command::Append(clips.remove(0)))?;
+    let moved = project.apply(Command::Slide {
+        left: 0,
+        middle: 1,
+        right: 2,
+        start: 1_500_000_000,
+    })?;
+    assert_eq!(moved.clip_starts(), [0, 1_500_000_000, 2_500_000_000]);
+    assert_eq!(moved.duration(), project.duration());
+    let saved = dir.path().join("slid.ocproject");
+    save(&moved, &saved)?;
+    assert_eq!(load(&saved)?, moved);
+    let before = receive(tools.preview(&project, false)?)?;
+    let after = receive(tools.preview(&moved, false)?)?;
+    assert_eq!(before.len(), 90);
+    assert_eq!(after.len(), 90);
+    assert!(before[37][0] > 230 && before[37][1] > 230);
+    assert!(after[37][2] > 230 && after[37][0] < 20);
+    assert!(before[67][0] > 230 && before[67][1] < 20);
+    assert!(after[67][0] > 230 && after[67][1] > 230);
+
+    let rendered = dir.path().join("slid.mp4");
+    tools.render(
+        &moved,
+        &opencuts_media::Settings {
+            width: 320,
+            height: 180,
+            ..Default::default()
+        },
+        &rendered,
+    )?;
+    assert!(tools.probe(&rendered)?.duration.abs_diff(3_000_000_000) < 40_000_000);
+    for (time, channel) in [("1.25", 2), ("2.25", 1), ("2.75", 0)] {
+        let sample = Process::new(tools.0.join("ffmpeg"))
+            .args(["-v", "error", "-ss", time, "-i"])
+            .arg(&rendered)
+            .args([
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "pipe:1",
+            ])
+            .output()?;
+        ensure!(
+            sample.status.success() && sample.stdout.len() >= 3,
+            "Cannot sample render"
+        );
+        assert!(sample.stdout[channel] > 230, "Unexpected color at {time}");
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "Requires FFmpeg tools and software encoders"]
 fn render_sequence() -> Result<()> {
     let tools = Tools::discover()?;
