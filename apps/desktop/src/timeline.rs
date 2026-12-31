@@ -4,7 +4,9 @@ use crate::{
     monitor::Monitor,
     skin::*,
 };
-use eframe::egui::{self, Align2, Color32 as C, FontId, Rect, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{
+    self, Align2, Color32 as C, FontId, Pos2, Rect, Stroke, StrokeKind, pos2, vec2,
+};
 use opencuts_core::{Command, MediaKind, Project};
 #[derive(Clone, Copy)]
 enum Drag {
@@ -14,6 +16,8 @@ enum Drag {
 }
 pub struct Timeline {
     drag: Option<Drag>,
+    marquee: Option<Pos2>,
+    marquee_base: Vec<usize>,
     selection_anchor: Option<usize>,
     selection_press: Option<usize>,
     anchor: f32,
@@ -26,6 +30,8 @@ impl Default for Timeline {
     fn default() -> Self {
         Self {
             drag: None,
+            marquee: None,
+            marquee_base: Vec::new(),
             selection_anchor: None,
             selection_press: None,
             anchor: 0.,
@@ -244,13 +250,21 @@ impl Timeline {
                                 });
                                 if let Some(hit) = hit {
                                     self.selection_press = Some(hit);
-                                    update_selection(
-                                        selected,
-                                        selection,
-                                        &mut self.selection_anchor,
-                                        hit,
-                                        ui.input(|input| input.modifiers),
-                                    );
+                                    let modifiers = ui.input(|input| input.modifiers);
+                                    if selection.contains(&hit)
+                                        && !modifiers.command
+                                        && !modifiers.shift
+                                    {
+                                        *selected = hit;
+                                    } else {
+                                        update_selection(
+                                            selected,
+                                            selection,
+                                            &mut self.selection_anchor,
+                                            hit,
+                                            modifiers,
+                                        );
+                                    }
                                     for (i, c) in p.clips.iter().enumerate() {
                                         let from = starts[i];
                                         let to = from + (c.end - c.start);
@@ -287,10 +301,20 @@ impl Timeline {
                                             break;
                                         }
                                     }
+                                } else {
+                                    self.marquee = Some(pointer);
+                                    self.marquee_base = if ui.input(|input| {
+                                        input.modifiers.command || input.modifiers.shift
+                                    }) {
+                                        selection.clone()
+                                    } else {
+                                        Vec::new()
+                                    };
                                 }
                             }
                             if duration > 0
                                 && self.drag.is_none()
+                                && self.marquee.is_none()
                                 && (response.clicked() || response.dragged())
                                 && let Some(pointer) = response.interact_pointer_pos()
                             {
@@ -715,8 +739,64 @@ impl Timeline {
                                     }
                                 }
                             }
+                            if let Some(origin) = self.marquee
+                                && let Some(pointer) = response.interact_pointer_pos()
+                            {
+                                let bounds = Rect::from_min_max(
+                                    pos2(rect.left(), rect.top() + video_top),
+                                    pos2(rect.right(), rect.top() + video_bottom),
+                                );
+                                let marquee = Rect::from_two_pos(origin, pointer).intersect(bounds);
+                                if marquee.width() > 4. && marquee.height() > 4. {
+                                    let mut hits = self.marquee_base.clone();
+                                    let mut included = vec![false; p.clips.len()];
+                                    for &index in &hits {
+                                        if let Some(slot) = included.get_mut(index) {
+                                            *slot = true;
+                                        }
+                                    }
+                                    for (index, clip) in p.clips.iter().enumerate() {
+                                        let row_top = rect.top()
+                                            + video_top
+                                            + f32::from(clip.track) * video_height;
+                                        let item = Rect::from_min_max(
+                                            pos2(x(starts[index]), row_top),
+                                            pos2(
+                                                x(starts[index] + clip.end - clip.start),
+                                                row_top + video_height - 2.,
+                                            ),
+                                        );
+                                        if marquee.intersects(item) && !included[index] {
+                                            hits.push(index);
+                                        }
+                                    }
+                                    hits.sort_unstable();
+                                    if let Some(last) = hits.last().copied() {
+                                        *selected = last;
+                                        self.selection_anchor = Some(last);
+                                    } else {
+                                        self.selection_anchor = None;
+                                    }
+                                    *selection = hits;
+                                    painter.rect_filled(
+                                        marquee,
+                                        2.,
+                                        C::from_rgba_unmultiplied(54, 213, 190, 34),
+                                    );
+                                    painter.rect_stroke(
+                                        marquee,
+                                        2.,
+                                        Stroke::new(1.0_f32, MINT),
+                                        StrokeKind::Inside,
+                                    );
+                                } else {
+                                    *selection = self.marquee_base.clone();
+                                }
+                            }
                             if !ui.input(|i| i.pointer.primary_down()) {
                                 self.drag = None;
+                                self.marquee = None;
+                                self.marquee_base.clear();
                                 self.selection_press = None;
                             }
                             if let Some(ns) = seek {
@@ -972,6 +1052,32 @@ mod tests {
         assert_eq!(selected, 1);
         assert_eq!(selection, [0, 1]);
         assert_eq!(monitor.position, 900_000_000);
+        frame(
+            pointer(true, Modifiers::NONE),
+            &mut lane,
+            &mut selected,
+            &mut selection,
+            &mut monitor,
+        );
+        frame(
+            vec![Event::PointerMoved(pos + vec2(24., 0.))],
+            &mut lane,
+            &mut selected,
+            &mut selection,
+            &mut monitor,
+        );
+        assert_eq!(
+            selection,
+            [0, 1],
+            "dragging a selected clip preserves the group"
+        );
+        frame(
+            pointer(false, Modifiers::NONE),
+            &mut lane,
+            &mut selected,
+            &mut selection,
+            &mut monitor,
+        );
         let first_lane = pos2(second_lane.center().x, second_lane.top() - 76.);
         let control = Modifiers {
             ctrl: true,
@@ -1031,6 +1137,45 @@ mod tests {
             &mut monitor,
         );
         assert!(selection.is_empty());
+        monitor.position = 900_000_000;
+        let start = pos2(blank.x + 25., blank.y);
+        let end = pos2(first_lane.x - 25., first_lane.y);
+        frame(
+            vec![
+                Event::PointerMoved(start),
+                Event::PointerButton {
+                    pos: start,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            &mut lane,
+            &mut selected,
+            &mut selection,
+            &mut monitor,
+        );
+        frame(
+            vec![Event::PointerMoved(end)],
+            &mut lane,
+            &mut selected,
+            &mut selection,
+            &mut monitor,
+        );
+        frame(
+            vec![Event::PointerButton {
+                pos: end,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+            &mut lane,
+            &mut selected,
+            &mut selection,
+            &mut monitor,
+        );
+        assert_eq!(selection, [0, 1], "marquee crosses both video tracks");
+        assert_eq!(monitor.position, 900_000_000);
     }
 
     #[test]

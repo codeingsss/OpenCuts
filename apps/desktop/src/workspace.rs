@@ -220,7 +220,7 @@ impl Editor {
             ui.heading(format!("{}개 클립 선택됨", self.selection.len()));
             muted(
                 ui,
-                "Shift+클릭으로 범위를, Ctrl+클릭으로 개별 클립을 더하거나 뺍니다.",
+                "Shift+클릭은 범위, Ctrl+클릭은 개별 선택입니다. 빈 트랙을 드래그해 여러 클립을 선택할 수도 있습니다.",
             );
             muted(ui, "이동·복제·삭제는 선택한 클립 전체에 적용됩니다.");
             return;
