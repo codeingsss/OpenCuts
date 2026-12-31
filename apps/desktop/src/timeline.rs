@@ -1118,7 +1118,9 @@ impl Timeline {
                                     pos2(rect.left(), rect.top() + video_top),
                                     pos2(rect.right(), rect.top() + video_bottom),
                                 );
-                                let marquee = Rect::from_two_pos(origin, pointer).intersect(bounds);
+                                let marquee = Rect::from_two_pos(origin, pointer)
+                                    .expand2(vec2(0., 5.))
+                                    .intersect(bounds);
                                 if marquee.width() > 4. && marquee.height() > 4. {
                                     let mut hits = self.marquee_base.clone();
                                     let mut included = vec![false; p.clips.len()];
@@ -1366,6 +1368,111 @@ mod tests {
             Some(Command::SetAudioTrackState { track: 1, .. })
         ));
         assert_eq!(monitor.audio, MonitorAudio::Mix);
+    }
+
+    #[test]
+    fn horizontal_marquee_selects_clips_on_one_lane() {
+        let ctx = egui::Context::default();
+        let mut lane = Timeline::default();
+        let mut selected = 0;
+        let mut selection = Vec::new();
+        let mut monitor = Monitor::default();
+        monitor.position = 750_000_000;
+        let bin = Bin::default();
+        let source = std::env::current_exe().expect("test executable");
+        let clip = |start| opencuts_core::Clip {
+            timeline_start: Some(start),
+            track: 0,
+            kind: MediaKind::Video,
+            path: source.clone(),
+            start: 0,
+            end: 500_000_000,
+            duration: 500_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Default::default(),
+        };
+        let project = Project {
+            clips: vec![clip(1_000_000_000), clip(2_000_000_000)],
+            ..Default::default()
+        };
+        let frame = |events: Vec<Event>,
+                     lane: &mut Timeline,
+                     selected: &mut usize,
+                     selection: &mut Vec<usize>,
+                     monitor: &mut Monitor| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 300.))),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    lane.draw(ui, &project, selected, selection, monitor, &bin);
+                });
+            })
+        };
+        let output = frame(
+            vec![],
+            &mut lane,
+            &mut selected,
+            &mut selection,
+            &mut monitor,
+        );
+        let mut bodies = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill == C::from_rgb(42, 74, 107) && rect.rect.height() > 60. =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        bodies.sort_by(|left, right| left.left().total_cmp(&right.left()));
+        assert_eq!(bodies.len(), 2);
+        let start = pos2(bodies[0].left() - 12., bodies[0].center().y);
+        let end = pos2(bodies[1].center().x, start.y);
+        frame(
+            vec![
+                Event::PointerMoved(start),
+                Event::PointerButton {
+                    pos: start,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            &mut lane,
+            &mut selected,
+            &mut selection,
+            &mut monitor,
+        );
+        frame(
+            vec![Event::PointerMoved(end)],
+            &mut lane,
+            &mut selected,
+            &mut selection,
+            &mut monitor,
+        );
+        assert_eq!(selection, [0, 1]);
+        frame(
+            vec![Event::PointerButton {
+                pos: end,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+            &mut lane,
+            &mut selected,
+            &mut selection,
+            &mut monitor,
+        );
+        assert_eq!(selection, [0, 1]);
+        assert_eq!(monitor.position, 750_000_000);
     }
 
     #[test]
