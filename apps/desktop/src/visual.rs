@@ -54,6 +54,14 @@ impl Editor {
                         self.monitor.reset(1_500_000_000);
                     }
                 }
+                "rolling" => {
+                    self.selected = 0;
+                    self.selection = vec![0];
+                    self.lane.show_rolling_for_visual_check();
+                    if self.monitor.position != 2_250_000_000 {
+                        self.monitor.reset(2_250_000_000);
+                    }
+                }
                 _ => {}
             }
         }

@@ -162,6 +162,14 @@ pub enum Command {
         at: u64,
         trim_before: bool,
     },
+    /// Move the shared boundary of adjacent clips on one track to an absolute
+    /// timeline timestamp in nanoseconds. Both source ranges change together;
+    /// the pair's outer timeline edges and all other clips stay fixed.
+    Roll {
+        left: usize,
+        right: usize,
+        at: u64,
+    },
 }
 
 impl Project {
@@ -630,6 +638,63 @@ impl Project {
                     }
                 }
             }
+            Command::Roll { left, right, at } => {
+                ensure!(left != right, "Rolling edit needs two different clips");
+                let before = clips
+                    .get(left)
+                    .ok_or_else(|| anyhow::anyhow!("Missing left clip"))?;
+                let after = clips
+                    .get(right)
+                    .ok_or_else(|| anyhow::anyhow!("Missing right clip"))?;
+                ensure!(
+                    before.track == after.track,
+                    "Rolling clips must share a track"
+                );
+                let track = before.track;
+                let left_start = positions[left];
+                let boundary = left_start
+                    .checked_add(before.end - before.start)
+                    .ok_or_else(|| anyhow::anyhow!("Sequence too long"))?;
+                ensure!(boundary == positions[right], "Rolling clips must touch");
+                let right_end = positions[right]
+                    .checked_add(after.end - after.start)
+                    .ok_or_else(|| anyhow::anyhow!("Sequence too long"))?;
+                ensure!(
+                    left_start < at && at < right_end,
+                    "Rolling boundary leaves the pair"
+                );
+                let delta = at as i128 - boundary as i128;
+                let left_source_end = before.end as i128 + delta;
+                let right_source_start = after.start as i128 + delta;
+                ensure!(
+                    left_source_end > before.start as i128
+                        && left_source_end <= before.duration as i128
+                        && right_source_start >= 0
+                        && right_source_start < after.end as i128,
+                    "Rolling boundary exceeds available source media"
+                );
+                for (index, other) in clips.iter().enumerate() {
+                    if index == left || index == right || other.track != track {
+                        continue;
+                    }
+                    let start = positions[index];
+                    let end = start
+                        .checked_add(other.end - other.start)
+                        .ok_or_else(|| anyhow::anyhow!("Sequence too long"))?;
+                    ensure!(
+                        end <= left_start || start >= right_end,
+                        "Rolling pair overlaps another clip on the same track"
+                    );
+                }
+                for (index, clip) in clips.iter_mut().enumerate() {
+                    if clip.track == track && clip.timeline_start.is_none() {
+                        clip.timeline_start = Some(positions[index]);
+                    }
+                }
+                clips[left].end = left_source_end as u64;
+                clips[right].start = right_source_start as u64;
+                clips[right].timeline_start = Some(at);
+            }
         }
         next.validate()?;
         Ok(next)
@@ -1065,6 +1130,91 @@ mod tests {
                     index: 0,
                     at: 3_000_000_000,
                     trim_before: true
+                })
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rolling_edit_moves_only_the_shared_boundary_and_preserves_legacy_positions() -> Result<()> {
+        let make = |track, start, end, duration| Clip {
+            timeline_start: None,
+            track,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable path"),
+            start,
+            end,
+            duration,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        let p = Project::default()
+            .apply(Command::Append(make(0, 1, 4, 6)))?
+            .apply(Command::Append(make(0, 2, 5, 7)))?
+            .apply(Command::Append(make(0, 0, 2, 2)))?
+            .apply(Command::Append(make(1, 0, 8, 8)))?;
+        let forward = p.apply(Command::Roll {
+            left: 0,
+            right: 1,
+            at: 4,
+        })?;
+        assert_eq!(forward.clip_starts(), [0, 4, 6, 0]);
+        assert_eq!((forward.clips[0].end, forward.clips[1].start), (5, 3));
+        assert_eq!(forward.duration(), p.duration());
+        assert_eq!(forward.clips[3].start, 0);
+
+        let backward = p.apply(Command::Roll {
+            left: 0,
+            right: 1,
+            at: 2,
+        })?;
+        assert_eq!(backward.clip_starts(), [0, 2, 6, 0]);
+        assert_eq!((backward.clips[0].end, backward.clips[1].start), (3, 1));
+        assert!(
+            p.apply(Command::Roll {
+                left: 0,
+                right: 1,
+                at: 0
+            })
+            .is_err()
+        );
+        assert!(
+            p.apply(Command::Roll {
+                left: 0,
+                right: 1,
+                at: 6
+            })
+            .is_err()
+        );
+        assert!(
+            p.apply(Command::Roll {
+                left: 0,
+                right: 3,
+                at: 4
+            })
+            .is_err()
+        );
+        assert!(
+            p.apply(Command::Roll {
+                left: 0,
+                right: 2,
+                at: 4
+            })
+            .is_err()
+        );
+        let overlapping = p.apply(Command::Append(Clip {
+            timeline_start: Some(2),
+            ..make(0, 0, 1, 1)
+        }))?;
+        assert!(
+            overlapping
+                .apply(Command::Roll {
+                    left: 0,
+                    right: 1,
+                    at: 4
                 })
                 .is_err()
         );

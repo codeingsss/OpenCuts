@@ -48,6 +48,87 @@ fn project_round_trip() -> Result<()> {
 }
 
 #[test]
+#[ignore = "Requires installed FFmpeg tools and a software H.264 encoder"]
+fn rolling_edit_changes_preview_at_the_new_boundary() -> Result<()> {
+    let tools = Tools::discover()?;
+    let dir = tempfile::tempdir()?;
+    let mut clips = Vec::new();
+    for color in ["blue", "red"] {
+        let path = dir.path().join(format!("{color}.mp4"));
+        ensure!(
+            Process::new(tools.0.join("ffmpeg"))
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("color=c={color}:s=320x180:r=30:d=3"),
+                    "-c:v",
+                    "libx264",
+                ])
+                .arg(&path)
+                .status()?
+                .success(),
+            "Fixture failed"
+        );
+        clips.push(tools.probe(&path)?);
+    }
+    clips[0].end = 2_000_000_000;
+    clips[1].start = 500_000_000;
+    clips[1].end = 1_500_000_000;
+    clips[1].timeline_start = Some(2_000_000_000);
+    let project = Project::default()
+        .apply(Command::Append(clips.remove(0)))?
+        .apply(Command::Append(clips.remove(0)))?;
+    let rolled = project.apply(Command::Roll {
+        left: 0,
+        right: 1,
+        at: 2_500_000_000,
+    })?;
+    let before = receive(tools.preview(&project, false)?)?;
+    let after = receive(tools.preview(&rolled, false)?)?;
+    assert_eq!(before.len(), 90);
+    assert_eq!(after.len(), 90);
+    assert!(before[67][0] > 240 && before[67][2] < 20);
+    assert!(after[67][2] > 240 && after[67][0] < 20);
+    assert!(after[82][0] > 240 && after[82][2] < 20);
+    let rendered = dir.path().join("rolled.mp4");
+    tools.render(
+        &rolled,
+        &opencuts_media::Settings {
+            width: 320,
+            height: 180,
+            ..Default::default()
+        },
+        &rendered,
+    )?;
+    let output = tools.probe(&rendered)?;
+    assert!(output.duration.abs_diff(3_000_000_000) < 40_000_000);
+    for (time, blue) in [("2.25", true), ("2.75", false)] {
+        let frame = Process::new(tools.0.join("ffmpeg"))
+            .args(["-v", "error", "-ss", time, "-i"])
+            .arg(&rendered)
+            .args([
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "pipe:1",
+            ])
+            .output()?;
+        ensure!(
+            frame.status.success() && frame.stdout.len() >= 3,
+            "Cannot sample render"
+        );
+        assert!(frame.stdout[if blue { 2 } else { 0 }] > 240);
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "Requires FFmpeg tools and software encoders"]
 fn render_sequence() -> Result<()> {
     let tools = Tools::discover()?;

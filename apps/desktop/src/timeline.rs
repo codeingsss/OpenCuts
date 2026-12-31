@@ -13,6 +13,7 @@ enum Drag {
     In(usize),
     Out(usize),
     Move(usize),
+    Roll { left: usize, right: usize },
 }
 pub struct Timeline {
     drag: Option<Drag>,
@@ -24,6 +25,7 @@ pub struct Timeline {
     zoom: f32,
     tracks: usize,
     snap: bool,
+    rolling: bool,
     fit: bool,
 }
 impl Default for Timeline {
@@ -38,11 +40,17 @@ impl Default for Timeline {
             zoom: 96.,
             tracks: 4,
             snap: true,
+            rolling: false,
             fit: true,
         }
     }
 }
 impl Timeline {
+    #[cfg(feature = "ui-check")]
+    pub(crate) fn show_rolling_for_visual_check(&mut self) {
+        self.rolling = true;
+    }
+
     fn snap_time(
         &self,
         p: &Project,
@@ -110,6 +118,15 @@ impl Timeline {
             .changed();
         if !snap && keys && ui.input(|i| shortcuts.matches(Action::ToggleSnap, i)) {
             self.snap = !self.snap;
+        }
+        let roll = ui
+            .toggle_value(&mut self.rolling, "롤")
+            .on_hover_text(
+                "맞닿은 두 클립의 경계를 함께 조정합니다. Alt+드래그로도 사용할 수 있습니다.",
+            )
+            .changed();
+        if !roll && keys && ui.input(|i| shortcuts.matches(Action::ToggleRollTool, i)) {
+            self.rolling = !self.rolling;
         }
         if ui
             .add_enabled(self.tracks < 8, egui::Button::new("+ V"))
@@ -265,40 +282,69 @@ impl Timeline {
                                             modifiers,
                                         );
                                     }
-                                    for (i, c) in p.clips.iter().enumerate() {
-                                        let from = starts[i];
-                                        let to = from + (c.end - c.start);
-                                        let row_top = rect.top()
-                                            + video_top
-                                            + f32::from(c.track) * video_height;
-                                        if selection.len() == 1
-                                            && i == *selected
-                                            && pointer.y >= row_top
-                                            && pointer.y < row_top + video_height
-                                            && x(to) - x(from) > 25.
-                                            && (pointer.x - x(from)).abs() < 9.
-                                        {
-                                            self.drag = Some(Drag::In(i));
-                                            break;
+                                    if self.rolling || modifiers.alt {
+                                        let clip = &p.clips[hit];
+                                        let from = starts[hit];
+                                        let to = from + clip.end - clip.start;
+                                        let pair = if (pointer.x - x(from)).abs() < 9. {
+                                            p.clips.iter().enumerate().find_map(|(index, other)| {
+                                                (index != hit
+                                                    && other.track == clip.track
+                                                    && starts[index]
+                                                        .saturating_add(other.end - other.start)
+                                                        == from)
+                                                    .then_some((index, hit))
+                                            })
+                                        } else if (pointer.x - x(to)).abs() < 9. {
+                                            p.clips.iter().enumerate().find_map(|(index, other)| {
+                                                (index != hit
+                                                    && other.track == clip.track
+                                                    && starts[index] == to)
+                                                    .then_some((hit, index))
+                                            })
+                                        } else {
+                                            None
+                                        };
+                                        if let Some((left, right)) = pair {
+                                            self.drag = Some(Drag::Roll { left, right });
                                         }
-                                        if selection.len() == 1
-                                            && i == *selected
-                                            && pointer.y >= row_top
-                                            && pointer.y < row_top + video_height
-                                            && x(to) - x(from) > 25.
-                                            && (pointer.x - x(to)).abs() < 9.
-                                        {
-                                            self.drag = Some(Drag::Out(i));
-                                            break;
-                                        }
-                                        if selection.contains(&i)
-                                            && pointer.x >= x(from)
-                                            && pointer.x < x(to)
-                                            && pointer.y >= row_top
-                                            && pointer.y < row_top + video_height
-                                        {
-                                            self.drag = Some(Drag::Move(hit));
-                                            break;
+                                    }
+                                    if self.drag.is_none() {
+                                        for (i, c) in p.clips.iter().enumerate() {
+                                            let from = starts[i];
+                                            let to = from + (c.end - c.start);
+                                            let row_top = rect.top()
+                                                + video_top
+                                                + f32::from(c.track) * video_height;
+                                            if selection.len() == 1
+                                                && i == *selected
+                                                && pointer.y >= row_top
+                                                && pointer.y < row_top + video_height
+                                                && x(to) - x(from) > 25.
+                                                && (pointer.x - x(from)).abs() < 9.
+                                            {
+                                                self.drag = Some(Drag::In(i));
+                                                break;
+                                            }
+                                            if selection.len() == 1
+                                                && i == *selected
+                                                && pointer.y >= row_top
+                                                && pointer.y < row_top + video_height
+                                                && x(to) - x(from) > 25.
+                                                && (pointer.x - x(to)).abs() < 9.
+                                            {
+                                                self.drag = Some(Drag::Out(i));
+                                                break;
+                                            }
+                                            if selection.contains(&i)
+                                                && pointer.x >= x(from)
+                                                && pointer.x < x(to)
+                                                && pointer.y >= row_top
+                                                && pointer.y < row_top + video_height
+                                            {
+                                                self.drag = Some(Drag::Move(hit));
+                                                break;
+                                            }
                                         }
                                     }
                                 } else {
@@ -585,6 +631,7 @@ impl Timeline {
                             {
                                 let slot = match drag {
                                     Drag::In(i) | Drag::Out(i) | Drag::Move(i) => i,
+                                    Drag::Roll { left, .. } => left,
                                 };
                                 if let Some(c) = p.clips.get(slot) {
                                     let distance = pointer.x - self.anchor;
@@ -700,6 +747,29 @@ impl Timeline {
                                                 ),
                                             )
                                         }
+                                        Drag::Roll { left, right } => {
+                                            let next = &p.clips[right];
+                                            let boundary = starts[right];
+                                            let min_delta = (1 - (c.end - c.start) as i128)
+                                                .max(-(next.start as i128));
+                                            let max_delta = ((c.duration - c.end) as i128)
+                                                .min((next.end - next.start - 1) as i128);
+                                            let candidate = self.snap_time(
+                                                p,
+                                                &starts,
+                                                left,
+                                                boundary.saturating_add_signed(shift),
+                                                m.position,
+                                            );
+                                            let delta = (candidate as i128 - boundary as i128)
+                                                .clamp(min_delta, max_delta);
+                                            let at = (boundary as i128 + delta) as u64;
+                                            (
+                                                Command::Roll { left, right, at },
+                                                at,
+                                                format!("롤   {:.3}s", at as f64 / 1e9),
+                                            )
+                                        }
                                     };
                                     painter.vline(
                                         x(head),
@@ -730,6 +800,9 @@ impl Timeline {
                                                             && starts.get(*index) == Some(start)
                                                     })
                                                 })
+                                            }
+                                            Command::Roll { right, at, .. } => {
+                                                starts.get(*right) == Some(at)
                                             }
                                             _ => false,
                                         };
@@ -865,6 +938,28 @@ mod tests {
     use super::*;
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
     #[test]
+    fn roll_tool_shortcut_toggles_the_edit_mode() {
+        let ctx = egui::Context::default();
+        let mut lane = Timeline::default();
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 300.))),
+            events: vec![Event::Key {
+                key: egui::Key::T,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                lane.controls(ui, &Shortcuts::default());
+            });
+        });
+        assert!(lane.rolling);
+    }
+    #[test]
     fn seek_and_drag_trim() {
         let ctx = egui::Context::default();
         let mut lane = Timeline::default();
@@ -946,6 +1041,97 @@ mod tests {
         };
         assert_eq!((index, start), (0, 0));
         assert!(end.abs_diff(3_000_000_000) < 10_000_000, "{end}");
+    }
+
+    #[test]
+    fn dragging_a_shared_boundary_rolls_both_clips() {
+        let ctx = egui::Context::default();
+        let mut lane = Timeline {
+            rolling: true,
+            ..Default::default()
+        };
+        let mut selected = 0;
+        let mut selection = vec![0];
+        let mut monitor = Monitor::default();
+        let bin = Bin::default();
+        let make = |timeline_start, start, end| opencuts_core::Clip {
+            timeline_start: Some(timeline_start),
+            track: 0,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().unwrap(),
+            start,
+            end,
+            duration: 4_000_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Default::default(),
+        };
+        let project = Project {
+            clips: vec![
+                make(0, 0, 2_000_000_000),
+                make(2_000_000_000, 1_000_000_000, 3_000_000_000),
+            ],
+            ..Default::default()
+        };
+        let mut edit = None;
+        let mut frame = |events| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 300.))),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    edit = lane.draw(
+                        ui,
+                        &project,
+                        &mut selected,
+                        &mut selection,
+                        &mut monitor,
+                        &bin,
+                    );
+                });
+            })
+        };
+        let output = frame(vec![]);
+        let clip = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.fill == C::from_rgb(18, 128, 126) => {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .expect("selected left clip");
+        let start = clip.right_center() - vec2(3., 0.);
+        let end = start + vec2(60., 0.);
+        frame(vec![
+            Event::PointerMoved(start),
+            Event::PointerButton {
+                pos: start,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        frame(vec![Event::PointerMoved(end)]);
+        frame(vec![Event::PointerButton {
+            pos: end,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        let Some(Command::Roll { left, right, at }) = edit else {
+            panic!("shared edge drag did not roll")
+        };
+        assert_eq!((left, right), (0, 1));
+        assert!(at > 2_000_000_000);
+        let rolled = project.apply(Command::Roll { left, right, at }).unwrap();
+        assert_eq!(rolled.clip_starts()[1], at);
+        assert_eq!(rolled.clips[0].end, at);
+        assert_eq!(rolled.duration(), project.duration());
     }
 
     #[test]
