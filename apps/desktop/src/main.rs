@@ -32,6 +32,8 @@ struct Editor {
     project: Project,
     home: home::Home,
     selected: usize,
+    selection: Vec<usize>,
+    clipboard: Option<Vec<opencuts_core::Clip>>,
     monitor: monitor::Monitor,
     lane: timeline::Timeline,
     startup: Option<std::path::PathBuf>,
@@ -102,6 +104,10 @@ impl Editor {
                 self.undo.clear();
                 self.redo.clear();
                 self.selected = 0;
+                self.selection = (!self.project.clips.is_empty())
+                    .then_some(0)
+                    .into_iter()
+                    .collect();
                 self.dirty = false;
                 self.tab = 0;
             }
@@ -110,6 +116,7 @@ impl Editor {
                     && p.clips.starts_with(&self.project.clips)
                 {
                     self.selected = p.clips.len() - 1;
+                    self.selection = vec![self.selected];
                     self.monitor.reset(self.project.duration());
                     if self.project.clips.is_empty() {
                         self.monitor.track = (!p.clips[0].audio.is_empty()).then_some(0);
@@ -126,6 +133,13 @@ impl Editor {
                 self.selected = self
                     .selected
                     .min(self.project.clips.len().saturating_sub(1));
+                self.selection
+                    .retain(|index| *index < self.project.clips.len());
+                if !self.selection.contains(&self.selected)
+                    && self.selected < self.project.clips.len()
+                {
+                    self.selection = vec![self.selected];
+                }
             }
         }
     }
@@ -174,6 +188,8 @@ impl eframe::App for Editor {
         self.selected = self
             .selected
             .min(self.project.clips.len().saturating_sub(1));
+        self.selection
+            .retain(|index| *index < self.project.clips.len());
         if self.pending.is_none()
             && let Some(path) = self.startup.take()
         {

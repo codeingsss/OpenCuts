@@ -173,6 +173,13 @@ pub fn symbol(ui: &mut egui::Ui, icon: &str, tip: &str, enabled: bool) -> bool {
             line((5., -3.), (4., 7.));
             line((-4., 7.), (4., 7.));
         }
+        "ripple" => {
+            line((-8., -5.), (-8., 5.));
+            line((6., -5.), (6., 5.));
+            line((4., 0.), (-5., 0.));
+            line((-5., 0.), (-2., -3.));
+            line((-5., 0.), (-2., 3.));
+        }
         "copy" => {
             for (x, y) in [(-2., -2.), (2., 2.)] {
                 p.rect_stroke(

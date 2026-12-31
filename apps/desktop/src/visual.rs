@@ -41,6 +41,12 @@ impl Editor {
                 "export" => self.output.open = true,
                 "audio" => self.tab = 1,
                 "shortcuts" => self.shortcuts_open = true,
+                "multiselect" => {
+                    self.selection = (0..self.project.clips.len()).collect();
+                    if let Some(last) = self.selection.last() {
+                        self.selected = *last;
+                    }
+                }
                 _ => {}
             }
         }

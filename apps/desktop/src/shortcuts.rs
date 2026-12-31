@@ -25,10 +25,19 @@ pub enum Action {
     TimelineZoomIn,
     TimelineZoomOut,
     ToggleSnap,
+    SelectAll,
+    RippleDelete,
+    PreviousFiveFrames,
+    NextFiveFrames,
+    ToggleMute,
+    Rotate90,
+    Cut,
+    Copy,
+    Paste,
 }
 
 impl Action {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 29] = [
         Self::Save,
         Self::Open,
         Self::Import,
@@ -49,6 +58,15 @@ impl Action {
         Self::TimelineZoomIn,
         Self::TimelineZoomOut,
         Self::ToggleSnap,
+        Self::SelectAll,
+        Self::RippleDelete,
+        Self::PreviousFiveFrames,
+        Self::NextFiveFrames,
+        Self::ToggleMute,
+        Self::Rotate90,
+        Self::Cut,
+        Self::Copy,
+        Self::Paste,
     ];
 
     pub fn label(self) -> &'static str {
@@ -73,6 +91,15 @@ impl Action {
             Self::TimelineZoomIn => "타임라인 확대",
             Self::TimelineZoomOut => "타임라인 축소",
             Self::ToggleSnap => "타임라인 스냅 전환",
+            Self::SelectAll => "타임라인 클립 모두 선택",
+            Self::RippleDelete => "선택 클립 삭제 후 간격 닫기",
+            Self::PreviousFiveFrames => "이전 5프레임",
+            Self::NextFiveFrames => "다음 5프레임",
+            Self::ToggleMute => "선택 클립 음소거 전환",
+            Self::Rotate90 => "선택 클립 90도 회전",
+            Self::Cut => "선택 클립 잘라내기",
+            Self::Copy => "선택 클립 복사",
+            Self::Paste => "재생 헤드에 붙여넣기",
         }
     }
 }
@@ -170,6 +197,39 @@ impl Default for Shortcuts {
                 (TimelineZoomIn, Binding::new("Plus", true)),
                 (TimelineZoomOut, Binding::new("Minus", true)),
                 (ToggleSnap, Binding::new("N", false)),
+                (SelectAll, Binding::new("A", true)),
+                (
+                    RippleDelete,
+                    Binding {
+                        key: "D".into(),
+                        command: true,
+                        shift: true,
+                        alt: false,
+                    },
+                ),
+                (
+                    PreviousFiveFrames,
+                    Binding {
+                        key: "ArrowLeft".into(),
+                        command: false,
+                        shift: true,
+                        alt: false,
+                    },
+                ),
+                (
+                    NextFiveFrames,
+                    Binding {
+                        key: "ArrowRight".into(),
+                        command: false,
+                        shift: true,
+                        alt: false,
+                    },
+                ),
+                (ToggleMute, Binding::new("M", false)),
+                (Rotate90, Binding::new("R", false)),
+                (Cut, Binding::new("X", true)),
+                (Copy, Binding::new("C", true)),
+                (Paste, Binding::new("V", true)),
             ]),
             capturing: None,
             error: String::new(),
@@ -220,80 +280,88 @@ impl Shortcuts {
         egui::Window::new("단축키 설정")
             .open(open)
             .default_width(500.)
+            .max_height(850.)
             .show(ctx, |ui| {
                 ui.label(
                     "기록을 누른 뒤 새 키 조합을 입력하세요. Ctrl, Shift, Alt 조합을 지원합니다.",
                 );
                 ui.separator();
-                egui::Grid::new("shortcut-grid")
-                    .num_columns(3)
-                    .spacing([18., 8.])
-                    .striped(true)
+                egui::ScrollArea::vertical()
+                    .max_height(760.)
+                    .min_scrolled_height(700.)
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for action in Action::ALL {
-                            ui.label(action.label());
-                            if self.capturing == Some(action) {
-                                ui.label("키 입력 대기…");
-                            } else {
-                                ui.monospace(self.binding(action).display());
+                        egui::Grid::new("shortcut-grid")
+                            .num_columns(3)
+                            .spacing([18., 4.])
+                            .striped(true)
+                            .show(ui, |ui| {
+                                for action in Action::ALL {
+                                    ui.label(action.label());
+                                    if self.capturing == Some(action) {
+                                        ui.label("키 입력 대기…");
+                                    } else {
+                                        ui.monospace(self.binding(action).display());
+                                    }
+                                    if ui
+                                        .button(if self.capturing == Some(action) {
+                                            "취소"
+                                        } else {
+                                            "기록"
+                                        })
+                                        .clicked()
+                                    {
+                                        self.capturing =
+                                            (self.capturing != Some(action)).then_some(action);
+                                        self.error.clear();
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                        if !self.error.is_empty() {
+                            ui.colored_label(egui::Color32::LIGHT_RED, &self.error);
+                        }
+                        let mut conflicts = Vec::new();
+                        for (index, action) in Action::ALL.iter().enumerate() {
+                            for other in &Action::ALL[index + 1..] {
+                                if self.binding(*action) == self.binding(*other) {
+                                    conflicts.push((*action, *other));
+                                }
                             }
-                            if ui
-                                .button(if self.capturing == Some(action) {
-                                    "취소"
-                                } else {
-                                    "기록"
+                        }
+                        for (left, right) in conflicts {
+                            ui.colored_label(
+                                egui::Color32::YELLOW,
+                                format!("{} · {} 단축키가 같습니다", left.label(), right.label()),
+                            );
+                        }
+                        if ui.button("기본값 복원").clicked() {
+                            *self = Self::default();
+                            if let Err(error) = self.save() {
+                                self.error = error.to_string();
+                            }
+                        }
+                        if let Some(action) = self.capturing
+                            && let Some((key, modifiers)) = ctx.input(|input| {
+                                input.events.iter().find_map(|event| match event {
+                                    egui::Event::Key {
+                                        key,
+                                        pressed: true,
+                                        modifiers,
+                                        ..
+                                    } => Some((*key, *modifiers)),
+                                    _ => None,
                                 })
-                                .clicked()
-                            {
-                                self.capturing = (self.capturing != Some(action)).then_some(action);
-                                self.error.clear();
+                            })
+                        {
+                            self.bindings
+                                .insert(action, Binding::from_event(key, modifiers));
+                            self.capturing = None;
+                            if let Err(error) = self.save() {
+                                self.error = error.to_string();
                             }
-                            ui.end_row();
                         }
                     });
-                if !self.error.is_empty() {
-                    ui.colored_label(egui::Color32::LIGHT_RED, &self.error);
-                }
-                let mut conflicts = Vec::new();
-                for (index, action) in Action::ALL.iter().enumerate() {
-                    for other in &Action::ALL[index + 1..] {
-                        if self.binding(*action) == self.binding(*other) {
-                            conflicts.push((*action, *other));
-                        }
-                    }
-                }
-                for (left, right) in conflicts {
-                    ui.colored_label(
-                        egui::Color32::YELLOW,
-                        format!("{} · {} 단축키가 같습니다", left.label(), right.label()),
-                    );
-                }
-                if ui.button("기본값 복원").clicked() {
-                    *self = Self::default();
-                    if let Err(error) = self.save() {
-                        self.error = error.to_string();
-                    }
-                }
-                if let Some(action) = self.capturing
-                    && let Some((key, modifiers)) = ctx.input(|input| {
-                        input.events.iter().find_map(|event| match event {
-                            egui::Event::Key {
-                                key,
-                                pressed: true,
-                                modifiers,
-                                ..
-                            } => Some((*key, *modifiers)),
-                            _ => None,
-                        })
-                    })
-                {
-                    self.bindings
-                        .insert(action, Binding::from_event(key, modifiers));
-                    self.capturing = None;
-                    if let Err(error) = self.save() {
-                        self.error = error.to_string();
-                    }
-                }
             });
     }
 }
@@ -319,6 +387,14 @@ mod tests {
     fn defaults_and_recorded_key_names_parse() {
         let shortcuts = Shortcuts::default();
         assert_eq!(shortcuts.binding(Action::Save).display(), "Ctrl+S");
+        assert_eq!(shortcuts.binding(Action::SelectAll).display(), "Ctrl+A");
+        assert_eq!(shortcuts.binding(Action::Cut).display(), "Ctrl+X");
+        assert_eq!(shortcuts.binding(Action::Copy).display(), "Ctrl+C");
+        assert_eq!(shortcuts.binding(Action::Paste).display(), "Ctrl+V");
+        assert_eq!(
+            shortcuts.binding(Action::RippleDelete).display(),
+            "Ctrl+Shift+D"
+        );
         assert_eq!(shortcuts.binding(Action::PlayPause).display(), "Space");
         assert_eq!(parse_key("ArrowRight"), Some(Key::ArrowRight));
         assert_eq!(parse_key("F12"), Some(Key::F12));

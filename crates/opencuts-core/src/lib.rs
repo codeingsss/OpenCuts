@@ -95,10 +95,15 @@ impl Default for Project {
 pub enum Command {
     Append(Clip),
     Remove(usize),
+    /// Remove a set of clips in one undoable edit.
+    RemoveMany(Vec<usize>),
+    /// Remove selected clips and close their time ranges on the affected tracks.
+    RippleRemove(Vec<usize>),
     Adjust {
         index: usize,
         value: Adjust,
     },
+    AdjustMany(Vec<(usize, Adjust)>),
     /// Set one source audio stream's gain and mute state.
     AudioAdjust {
         index: usize,
@@ -116,6 +121,8 @@ pub enum Command {
         track: u8,
         start: u64,
     },
+    /// Move several selected clips while preserving each clip's relative position.
+    PlaceMany(Vec<(usize, u8, u64)>),
     /// Move a clip to a final index, closing the old gap and inserting at the destination.
     Move {
         index: usize,
@@ -123,6 +130,13 @@ pub enum Command {
     },
     /// Copy a clip directly after its current position.
     Duplicate(usize),
+    /// Duplicate a selected group to the right of its current time range.
+    DuplicateMany(Vec<usize>),
+    /// Paste a clip group at a timeline position while preserving its internal offsets.
+    PasteMany {
+        clips: Vec<Clip>,
+        start: u64,
+    },
     /// Replace all references to the selected path without losing trims or splits.
     Relink {
         index: usize,
@@ -296,11 +310,35 @@ impl Project {
                 clip.track = track;
                 clip.timeline_start = Some(start);
             }
+            Command::PlaceMany(placements) => {
+                ensure!(!placements.is_empty(), "No clips to place");
+                let mut seen = std::collections::HashSet::new();
+                for (index, track, start) in placements {
+                    ensure!(track < 8, "Timeline supports tracks V1 through V8");
+                    ensure!(seen.insert(index), "Duplicate clip placement");
+                    let clip = clips
+                        .get_mut(index)
+                        .ok_or_else(|| anyhow::anyhow!("Missing clip"))?;
+                    clip.track = track;
+                    clip.timeline_start = Some(start);
+                }
+            }
             Command::Adjust { index, value } => {
                 let c = clips
                     .get_mut(index)
                     .ok_or_else(|| anyhow::anyhow!("Missing clip"))?;
                 c.adjust = value;
+            }
+            Command::AdjustMany(values) => {
+                ensure!(!values.is_empty(), "No clips to adjust");
+                let mut seen = std::collections::HashSet::new();
+                for (index, value) in values {
+                    ensure!(seen.insert(index), "Duplicate clip adjustment");
+                    clips
+                        .get_mut(index)
+                        .ok_or_else(|| anyhow::anyhow!("Missing clip"))?
+                        .adjust = value;
+                }
             }
             Command::Append(c) => clips.push(c),
             Command::Move { index, to } => {
@@ -318,6 +356,62 @@ impl Project {
                         .ok_or_else(|| anyhow::anyhow!("Sequence too long"))?,
                 );
                 clips.insert(i + 1, duplicate);
+            }
+            Command::DuplicateMany(indices) => {
+                ensure!(!indices.is_empty(), "No clips to duplicate");
+                let mut unique = indices;
+                unique.sort_unstable();
+                unique.dedup();
+                ensure!(
+                    unique.iter().all(|index| *index < clips.len()),
+                    "Missing clip"
+                );
+                let left = unique
+                    .iter()
+                    .map(|index| positions[*index])
+                    .min()
+                    .ok_or_else(|| anyhow::anyhow!("No clips to duplicate"))?;
+                let right = unique.iter().try_fold(left, |end, index| {
+                    let clip_end = positions[*index]
+                        .checked_add(clips[*index].end - clips[*index].start)
+                        .ok_or_else(|| anyhow::anyhow!("Sequence too long"))?;
+                    Ok::<_, anyhow::Error>(end.max(clip_end))
+                })?;
+                let offset = right - left;
+                let mut copies = Vec::with_capacity(unique.len());
+                for index in unique {
+                    let mut copy = clips[index].clone();
+                    copy.timeline_start = Some(
+                        positions[index]
+                            .checked_add(offset)
+                            .ok_or_else(|| anyhow::anyhow!("Sequence too long"))?,
+                    );
+                    copies.push(copy);
+                }
+                clips.extend(copies);
+            }
+            Command::PasteMany {
+                clips: mut pasted,
+                start,
+            } => {
+                ensure!(!pasted.is_empty(), "Clipboard is empty");
+                let first = pasted
+                    .iter()
+                    .map(|clip| clip.timeline_start.unwrap_or_default())
+                    .min()
+                    .unwrap_or_default();
+                for clip in &mut pasted {
+                    let offset = clip
+                        .timeline_start
+                        .unwrap_or_default()
+                        .saturating_sub(first);
+                    clip.timeline_start = Some(
+                        start
+                            .checked_add(offset)
+                            .ok_or_else(|| anyhow::anyhow!("Sequence too long"))?,
+                    );
+                }
+                clips.extend(pasted);
             }
             Command::Relink { index, source } => {
                 let old = clips
@@ -347,6 +441,82 @@ impl Project {
             Command::Remove(i) => {
                 ensure!(i < clips.len(), "Missing clip");
                 clips.remove(i);
+            }
+            Command::RemoveMany(indices) => {
+                ensure!(!indices.is_empty(), "No clips to remove");
+                let mut unique = indices;
+                unique.sort_unstable();
+                unique.dedup();
+                ensure!(
+                    unique.iter().all(|index| *index < clips.len()),
+                    "Missing clip"
+                );
+                for index in unique.into_iter().rev() {
+                    clips.remove(index);
+                }
+            }
+            Command::RippleRemove(indices) => {
+                ensure!(!indices.is_empty(), "No clips to remove");
+                let mut unique = indices;
+                unique.sort_unstable();
+                unique.dedup();
+                ensure!(
+                    unique.iter().all(|index| *index < clips.len()),
+                    "Missing clip"
+                );
+                let mut ranges = Vec::<(u8, u64, u64)>::new();
+                for index in &unique {
+                    let clip = &clips[*index];
+                    let start = positions[*index];
+                    let end = start
+                        .checked_add(clip.end - clip.start)
+                        .ok_or_else(|| anyhow::anyhow!("Sequence too long"))?;
+                    ranges.push((clip.track, start, end));
+                }
+                ranges.sort_unstable();
+                let mut merged = Vec::<(u8, u64, u64)>::new();
+                for (track, start, end) in ranges {
+                    if let Some(last) = merged.last_mut()
+                        && last.0 == track
+                        && start <= last.2
+                    {
+                        last.2 = last.2.max(end);
+                    } else {
+                        merged.push((track, start, end));
+                    }
+                }
+                for (index, clip) in clips.iter_mut().enumerate() {
+                    if merged.iter().any(|(track, _, _)| *track == clip.track) {
+                        clip.timeline_start = Some(positions[index]);
+                    }
+                }
+                for index in unique.iter().rev() {
+                    clips.remove(*index);
+                }
+                for clip in clips.iter_mut() {
+                    let start = clip.timeline_start.unwrap_or_default();
+                    let mut shift = 0u64;
+                    for (track, from, to) in &merged {
+                        if clip.track != *track {
+                            continue;
+                        }
+                        let end = start
+                            .checked_add(clip.end - clip.start)
+                            .ok_or_else(|| anyhow::anyhow!("Sequence too long"))?;
+                        ensure!(
+                            end <= *from || start >= *to,
+                            "Ripple delete crosses another clip on the same track"
+                        );
+                        if *to <= start {
+                            shift = shift
+                                .checked_add(to - from)
+                                .ok_or_else(|| anyhow::anyhow!("Sequence too long"))?;
+                        }
+                    }
+                    if shift > 0 {
+                        clip.timeline_start = Some(start - shift);
+                    }
+                }
             }
             Command::Trim {
                 index,
@@ -607,6 +777,115 @@ mod tests {
         })?;
         assert_eq!(moved_in.clip_start(0), Some(500_000_000));
         assert_eq!(moved_in.clip_start(1), Some(2_000_000_000));
+        Ok(())
+    }
+
+    #[test]
+    fn multi_clip_place_duplicate_and_remove_are_atomic() -> Result<()> {
+        let make = |track, timeline_start, len| Clip {
+            timeline_start: Some(timeline_start),
+            track,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable path"),
+            start: 0,
+            end: len,
+            duration: len,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        let project = Project::default()
+            .apply(Command::Append(make(0, 0, 2_000_000_000)))?
+            .apply(Command::Append(make(1, 0, 1_000_000_000)))?
+            .apply(Command::Append(make(0, 4_000_000_000, 1_000_000_000)))?;
+        let moved = project.apply(Command::PlaceMany(vec![
+            (0, 2, 5_000_000_000),
+            (1, 3, 5_000_000_000),
+        ]))?;
+        assert_eq!(
+            (moved.clips[0].track, moved.clip_start(0)),
+            (2, Some(5_000_000_000))
+        );
+        assert_eq!(
+            (moved.clips[1].track, moved.clip_start(1)),
+            (3, Some(5_000_000_000))
+        );
+        let copied = moved.apply(Command::DuplicateMany(vec![1, 0]))?;
+        assert_eq!(copied.clip_start(3), Some(7_000_000_000));
+        assert_eq!(copied.clip_start(4), Some(7_000_000_000));
+        assert_eq!((copied.clips[3].track, copied.clips[4].track), (2, 3));
+        let removed = copied.apply(Command::RemoveMany(vec![3, 1]))?;
+        assert_eq!(removed.clips.len(), 3);
+        assert_eq!(removed.clip_start(0), Some(5_000_000_000));
+        assert_eq!(removed.clip_start(1), Some(4_000_000_000));
+        assert!(project.apply(Command::PlaceMany(vec![(0, 8, 0)])).is_err());
+        let adjusted = project.apply(Command::AdjustMany(vec![
+            (
+                0,
+                Adjust {
+                    mute: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                1,
+                Adjust {
+                    rotation: 90,
+                    ..Default::default()
+                },
+            ),
+        ]))?;
+        assert!(adjusted.clips[0].adjust.mute);
+        assert_eq!(adjusted.clips[1].adjust.rotation, 90);
+        assert!(
+            project
+                .apply(Command::AdjustMany(vec![(99, Adjust::default())]))
+                .is_err()
+        );
+        let pasted = project.apply(Command::PasteMany {
+            clips: vec![
+                make(2, 10_000_000_000, 2_000_000_000),
+                make(3, 12_000_000_000, 1_000_000_000),
+            ],
+            start: 7_000_000_000,
+        })?;
+        assert_eq!(pasted.clip_start(3), Some(7_000_000_000));
+        assert_eq!(pasted.clip_start(4), Some(9_000_000_000));
+        assert_eq!((pasted.clips[3].track, pasted.clips[4].track), (2, 3));
+        assert!(project.apply(Command::RemoveMany(vec![0, 99])).is_err());
+        assert_eq!(project.clips.len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn ripple_remove_closes_only_affected_tracks_and_rejects_overlap() -> Result<()> {
+        let make = |track, start, len| Clip {
+            timeline_start: Some(start),
+            track,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable path"),
+            start: 0,
+            end: len,
+            duration: len,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        let project = Project::default()
+            .apply(Command::Append(make(0, 0, 1_000_000_000)))?
+            .apply(Command::Append(make(0, 3_000_000_000, 1_000_000_000)))?
+            .apply(Command::Append(make(1, 3_000_000_000, 1_000_000_000)))?;
+        let removed = project.apply(Command::RippleRemove(vec![0]))?;
+        assert_eq!(removed.clip_start(0), Some(2_000_000_000));
+        assert_eq!(removed.clip_start(1), Some(3_000_000_000));
+        assert_eq!(removed.duration(), 4_000_000_000);
+        let overlapping = Project::default()
+            .apply(Command::Append(make(0, 0, 2_000_000_000)))?
+            .apply(Command::Append(make(0, 1_000_000_000, 2_000_000_000)))?;
+        assert!(overlapping.apply(Command::RippleRemove(vec![0])).is_err());
+        assert_eq!(overlapping.clips.len(), 2);
         Ok(())
     }
 }

@@ -94,6 +94,49 @@ impl Editor {
             {
                 self.save_current(&ctx);
             }
+            ui.menu_button("편집", |ui| {
+                let ready = self.pending.is_none() && !self.output.open;
+                let selected = ready && !self.selection.is_empty();
+                if ui
+                    .add_enabled(
+                        selected,
+                        Button::new(format!(
+                            "잘라내기   {}",
+                            self.shortcuts.binding(Action::Cut).display()
+                        )),
+                    )
+                    .clicked()
+                {
+                    self.cut_selected();
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(
+                        selected,
+                        Button::new(format!(
+                            "복사   {}",
+                            self.shortcuts.binding(Action::Copy).display()
+                        )),
+                    )
+                    .clicked()
+                {
+                    self.copy_selected();
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(
+                        ready && self.clipboard.is_some(),
+                        Button::new(format!(
+                            "붙여넣기   {}",
+                            self.shortcuts.binding(Action::Paste).display()
+                        )),
+                    )
+                    .clicked()
+                {
+                    self.paste_clips();
+                    ui.close_menu();
+                }
+            });
             if ui.button("복사본 저장").clicked()
                 && let Some(path) = FileDialog::new()
                     .set_file_name("edit.ocproject")
@@ -173,6 +216,20 @@ impl Editor {
     fn inspector(&mut self, ui: &mut egui::Ui) {
         title(ui, "속성");
         ui.separator();
+        if self.selection.len() > 1 {
+            ui.heading(format!("{}개 클립 선택됨", self.selection.len()));
+            muted(
+                ui,
+                "Shift+클릭으로 범위를, Ctrl+클릭으로 개별 클립을 더하거나 뺍니다.",
+            );
+            muted(ui, "이동·복제·삭제는 선택한 클립 전체에 적용됩니다.");
+            return;
+        }
+        if self.selection.is_empty() {
+            muted(ui, "선택 없음");
+            muted(ui, "타임라인의 클립을 클릭해 선택하세요.");
+            return;
+        }
         let i = self.selected;
         let Some(c) = self.project.clips.get(i).cloned() else {
             muted(ui, "프로젝트");
@@ -447,6 +504,94 @@ impl Editor {
             self.edit(Command::Split { index, at });
         }
     }
+    fn remove_selected(&mut self) {
+        if self.selection.is_empty() {
+            return;
+        }
+        let fallback = *self.selection.iter().min().unwrap_or(&0);
+        let mut indices = self.selection.clone();
+        indices.sort_unstable();
+        indices.dedup();
+        self.edit(Command::RemoveMany(indices));
+        if !self.project.clips.is_empty() {
+            self.selected = fallback.min(self.project.clips.len() - 1);
+            self.selection = vec![self.selected];
+        } else {
+            self.selected = 0;
+            self.selection.clear();
+        }
+    }
+    fn ripple_selected(&mut self) {
+        if self.selection.is_empty() {
+            return;
+        }
+        let fallback = *self.selection.iter().min().unwrap_or(&0);
+        let old_len = self.project.clips.len();
+        self.edit(Command::RippleRemove(self.selection.clone()));
+        if self.project.clips.len() < old_len {
+            if self.project.clips.is_empty() {
+                self.selected = 0;
+                self.selection.clear();
+            } else {
+                self.selected = fallback.min(self.project.clips.len() - 1);
+                self.selection = vec![self.selected];
+            }
+        }
+    }
+    fn adjust_selected(
+        &mut self,
+        mut change: impl FnMut(opencuts_core::Adjust) -> opencuts_core::Adjust,
+    ) {
+        let adjustments = self
+            .selection
+            .iter()
+            .filter_map(|index| {
+                self.project
+                    .clips
+                    .get(*index)
+                    .map(|clip| (*index, change(clip.adjust)))
+            })
+            .collect::<Vec<_>>();
+        if !adjustments.is_empty() {
+            self.edit(Command::AdjustMany(adjustments));
+        }
+    }
+    fn copy_selected(&mut self) {
+        let mut copied = self
+            .selection
+            .iter()
+            .filter_map(|index| {
+                let mut clip = self.project.clips.get(*index)?.clone();
+                clip.timeline_start = self.project.clip_start(*index);
+                Some(clip)
+            })
+            .collect::<Vec<_>>();
+        copied.sort_by_key(|clip| (clip.timeline_start.unwrap_or_default(), clip.track));
+        if !copied.is_empty() {
+            self.clipboard = Some(copied);
+        }
+    }
+    fn cut_selected(&mut self) {
+        if !self.selection.is_empty() {
+            self.copy_selected();
+            self.remove_selected();
+        }
+    }
+    fn paste_clips(&mut self) {
+        let Some(clips) = self.clipboard.clone() else {
+            self.status = "복사한 클립이 없습니다.".into();
+            return;
+        };
+        let first = self.project.clips.len();
+        self.edit(Command::PasteMany {
+            clips,
+            start: self.monitor.position,
+        });
+        if self.project.clips.len() > first {
+            self.selection = (first..self.project.clips.len()).collect();
+            self.selected = self.selection.last().copied().unwrap_or(first);
+        }
+    }
     fn transport(&mut self, ui: &mut egui::Ui) {
         let enabled = !self.project.clips.is_empty();
         let keys = !ui.ctx().wants_keyboard_input() && ui.is_enabled() && !self.output.open;
@@ -502,9 +647,18 @@ impl Editor {
                 enabled,
             ) || enabled && keys && ui.input(|i| self.shortcuts.matches(Action::Duplicate, i))
             {
-                self.edit(Command::Duplicate(i));
+                if self.selection.len() > 1 {
+                    let first = self.project.clips.len();
+                    self.edit(Command::DuplicateMany(self.selection.clone()));
+                    self.selection = (first..self.project.clips.len()).collect();
+                    self.selected = self.selection.last().copied().unwrap_or(i);
+                } else {
+                    self.edit(Command::Duplicate(i));
+                    self.selected = (i + 1).min(self.project.clips.len().saturating_sub(1));
+                    self.selection = vec![self.selected];
+                }
                 self.monitor
-                    .reset(self.project.clip_start(i + 1).unwrap_or_default());
+                    .reset(self.project.clip_start(self.selected).unwrap_or_default());
             }
             if symbol(
                 ui,
@@ -516,10 +670,32 @@ impl Editor {
                 enabled,
             ) || enabled && keys && ui.input(|i| self.shortcuts.matches(Action::Delete, i))
             {
-                self.edit(Command::Remove(i));
+                self.remove_selected();
+            }
+            if symbol(
+                ui,
+                "ripple",
+                &format!(
+                    "Delete and close gap   {}",
+                    self.shortcuts.binding(Action::RippleDelete).display()
+                ),
+                enabled && !self.selection.is_empty(),
+            ) || enabled
+                && !self.selection.is_empty()
+                && keys
+                && ui.input(|i| self.shortcuts.matches(Action::RippleDelete, i))
+            {
+                self.ripple_selected();
             }
             ui.separator();
-            muted(ui, format!("클립 {}개", self.project.clips.len()));
+            muted(
+                ui,
+                format!(
+                    "클립 {}개 · 선택 {}개",
+                    self.project.clips.len(),
+                    self.selection.len()
+                ),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.lane.controls(ui, &self.shortcuts);
             });
@@ -529,6 +705,7 @@ impl Editor {
             ui,
             &self.project,
             &mut self.selected,
+            &mut self.selection,
             &mut self.monitor,
             &self.media,
         ) {
@@ -547,6 +724,21 @@ impl Editor {
     pub fn workspace(&mut self, ctx: &egui::Context) {
         self.media.update(ctx);
         let busy = self.pending.is_some() || self.output.open;
+        if !busy && self.shortcut_pressed(ctx, Action::SelectAll) {
+            self.selection = (0..self.project.clips.len()).collect();
+            if let Some(last) = self.selection.last() {
+                self.selected = *last;
+            }
+        }
+        if !busy && self.shortcut_pressed(ctx, Action::Copy) {
+            self.copy_selected();
+        }
+        if !busy && self.shortcut_pressed(ctx, Action::Cut) {
+            self.cut_selected();
+        }
+        if !busy && self.shortcut_pressed(ctx, Action::Paste) {
+            self.paste_clips();
+        }
         if !busy && self.shortcut_pressed(ctx, Action::Import) {
             self.pick(ctx);
         }
@@ -554,6 +746,23 @@ impl Editor {
             self.output.open = true;
         }
         if !busy && !ctx.wants_keyboard_input() {
+            if self.shortcut_pressed(ctx, Action::ToggleMute) && !self.selection.is_empty() {
+                let mute = self
+                    .selection
+                    .iter()
+                    .filter_map(|index| self.project.clips.get(*index))
+                    .any(|clip| !clip.adjust.mute);
+                self.adjust_selected(|mut adjust| {
+                    adjust.mute = mute;
+                    adjust
+                });
+            }
+            if self.shortcut_pressed(ctx, Action::Rotate90) && !self.selection.is_empty() {
+                self.adjust_selected(|mut adjust| {
+                    adjust.rotation = (adjust.rotation + 90).rem_euclid(360);
+                    adjust
+                });
+            }
             if self.shortcut_pressed(ctx, Action::TimelineStart) {
                 self.monitor.seek(0);
             }

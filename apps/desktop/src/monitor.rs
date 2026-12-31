@@ -328,8 +328,9 @@ impl Monitor {
                 ui,
                 "back",
                 &format!(
-                    "이전 프레임  {}",
-                    shortcuts.binding(Action::PreviousFrame).display()
+                    "이전 1프레임 {} · 5프레임 {}",
+                    shortcuts.binding(Action::PreviousFrame).display(),
+                    shortcuts.binding(Action::PreviousFiveFrames).display()
                 ),
                 duration > 0,
             );
@@ -349,21 +350,24 @@ impl Monitor {
                 ui,
                 "next",
                 &format!(
-                    "다음 프레임  {}",
-                    shortcuts.binding(Action::NextFrame).display()
+                    "다음 1프레임 {} · 5프레임 {}",
+                    shortcuts.binding(Action::NextFrame).display(),
+                    shortcuts.binding(Action::NextFiveFrames).display()
                 ),
                 duration > 0,
             );
-            for (clicked, action, forward) in [
-                (prev, Action::PreviousFrame, false),
-                (next, Action::NextFrame, true),
+            for (clicked, action, forward, step) in [
+                (prev, Action::PreviousFrame, false, 1),
+                (next, Action::NextFrame, true, 1),
+                (false, Action::PreviousFiveFrames, false, 5),
+                (false, Action::NextFiveFrames, true, 5),
             ] {
                 if clicked || keys && ui.input(|i| shortcuts.matches(action, i)) {
                     let frame = (self.position as u128 * RATE as u128 / 1_000_000_000) as u64;
                     let step = if forward {
-                        frame + 1
+                        frame.saturating_add(step as u64)
                     } else {
-                        frame.saturating_sub(1)
+                        frame.saturating_sub(step as u64)
                     };
                     self.seek(timestamp(step).min(timestamp(
                         ((duration - 1) as u128 * RATE as u128 / 1_000_000_000) as u64,
