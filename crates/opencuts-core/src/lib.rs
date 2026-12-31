@@ -152,6 +152,10 @@ pub enum Command {
         index: usize,
         at: u64,
     },
+    /// Split every clip crossing the absolute timeline timestamp (nanoseconds).
+    SplitAllAt {
+        at: u64,
+    },
 }
 
 impl Project {
@@ -554,6 +558,27 @@ impl Project {
                 c.end = at;
                 clips.insert(index + 1, right);
             }
+            Command::SplitAllAt { at } => {
+                let targets = clips
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, clip)| {
+                        let position = positions[index];
+                        (position < at && at < position.saturating_add(clip.end - clip.start))
+                            .then_some(index)
+                    })
+                    .collect::<Vec<_>>();
+                ensure!(!targets.is_empty(), "No clips cross the playhead");
+                for index in targets.into_iter().rev() {
+                    let clip = &mut clips[index];
+                    let source_at = clip.start + (at - positions[index]);
+                    let mut right = clip.clone();
+                    right.timeline_start = Some(at);
+                    right.start = source_at;
+                    clip.end = source_at;
+                    clips.insert(index + 1, right);
+                }
+            }
         }
         next.validate()?;
         Ok(next)
@@ -886,6 +911,46 @@ mod tests {
             .apply(Command::Append(make(0, 1_000_000_000, 2_000_000_000)))?;
         assert!(overlapping.apply(Command::RippleRemove(vec![0])).is_err());
         assert_eq!(overlapping.clips.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn split_all_uses_timeline_time_across_tracks_and_gaps() -> Result<()> {
+        let make = |track, timeline_start, length| Clip {
+            timeline_start: Some(timeline_start),
+            track,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable path"),
+            start: 0,
+            end: length,
+            duration: length,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        let p = Project::default()
+            .apply(Command::Append(make(0, 0, 3_000_000_000)))?
+            .apply(Command::Append(make(1, 1_000_000_000, 3_000_000_000)))?
+            .apply(Command::Append(make(2, 4_000_000_000, 1_000_000_000)))?;
+        let split = p.apply(Command::SplitAllAt { at: 2_000_000_000 })?;
+        assert_eq!(split.clips.len(), 5);
+        assert_eq!(
+            split.clip_starts(),
+            [
+                0,
+                2_000_000_000,
+                1_000_000_000,
+                2_000_000_000,
+                4_000_000_000
+            ]
+        );
+        assert_eq!(
+            (split.clips[1].start, split.clips[3].start),
+            (2_000_000_000, 1_000_000_000)
+        );
+        assert_eq!(split.duration(), p.duration());
+        assert!(p.apply(Command::SplitAllAt { at: 0 }).is_err());
         Ok(())
     }
 }

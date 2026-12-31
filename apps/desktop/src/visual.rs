@@ -47,6 +47,13 @@ impl Editor {
                         self.selected = *last;
                     }
                 }
+                "splitall" => {
+                    self.selected = 0;
+                    self.selection = vec![0];
+                    if self.monitor.position != 1_500_000_000 {
+                        self.monitor.reset(1_500_000_000);
+                    }
+                }
                 _ => {}
             }
         }

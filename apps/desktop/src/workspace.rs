@@ -497,11 +497,52 @@ impl Editor {
             }
         }
     }
+    fn split_target(&self) -> Option<(usize, u64)> {
+        let index = if self.selection.contains(&self.selected) {
+            self.selected
+        } else {
+            self.project.locate(self.monitor.position)?.0
+        };
+        let clip = self.project.clips.get(index)?;
+        let position = self.project.clip_start(index)?;
+        let offset = self.monitor.position.checked_sub(position)?;
+        (offset > 0 && offset < clip.end - clip.start).then_some((index, clip.start + offset))
+    }
     fn split(&mut self) {
-        if let Some((index, at)) = self.project.locate(self.monitor.position)
-            && at > self.project.clips[index].start
-        {
+        if let Some((index, at)) = self.split_target() {
             self.edit(Command::Split { index, at });
+            self.selected = index;
+            self.selection = vec![index];
+        }
+    }
+    fn split_all(&mut self) {
+        let starts = self.project.clip_starts();
+        let targets = self
+            .project
+            .clips
+            .iter()
+            .enumerate()
+            .filter_map(|(index, clip)| {
+                let start = starts[index];
+                (start < self.monitor.position
+                    && self.monitor.position < start.saturating_add(clip.end - clip.start))
+                .then_some(index)
+            })
+            .collect::<Vec<_>>();
+        if targets.is_empty() {
+            return;
+        }
+        let old_len = self.project.clips.len();
+        self.edit(Command::SplitAllAt {
+            at: self.monitor.position,
+        });
+        if self.project.clips.len() == old_len + targets.len() {
+            self.selection = targets
+                .iter()
+                .enumerate()
+                .map(|(offset, index)| index + offset + 1)
+                .collect();
+            self.selected = self.selection.last().copied().unwrap_or(0);
         }
     }
     fn remove_selected(&mut self) {
@@ -620,10 +661,7 @@ impl Editor {
                 self.history(true);
             }
             ui.separator();
-            let cut = self
-                .project
-                .locate(self.monitor.position)
-                .is_some_and(|(i, t)| t > self.project.clips[i].start);
+            let cut = self.split_target().is_some();
             if symbol(
                 ui,
                 "cut",
@@ -635,6 +673,23 @@ impl Editor {
             ) || keys && ui.input(|i| self.shortcuts.matches(Action::Split, i))
             {
                 self.split();
+            }
+            let starts = self.project.clip_starts();
+            let cut_all = self.project.clips.iter().zip(starts).any(|(clip, start)| {
+                start < self.monitor.position
+                    && self.monitor.position < start.saturating_add(clip.end - clip.start)
+            });
+            if symbol(
+                ui,
+                "cutall",
+                &format!(
+                    "Split all tracks   {}",
+                    self.shortcuts.binding(Action::SplitAll).display()
+                ),
+                cut_all,
+            ) || cut_all && keys && ui.input(|i| self.shortcuts.matches(Action::SplitAll, i))
+            {
+                self.split_all();
             }
             let i = self.selected;
             if symbol(
@@ -912,4 +967,46 @@ fn ui_take_import(ctx: &egui::Context) -> bool {
         d.remove_temp::<bool>("import_media".into())
             .unwrap_or(false)
     })
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+    use opencuts_core::{Adjust, Clip, Project};
+
+    #[test]
+    fn selected_lower_track_wins_over_topmost_clip_for_single_split() {
+        let mut editor = Editor::default();
+        let source = std::env::current_exe().expect("test executable");
+        let clip = |track| Clip {
+            timeline_start: Some(0),
+            track,
+            kind: MediaKind::Video,
+            path: source.clone(),
+            start: 0,
+            end: 3_000_000_000,
+            duration: 3_000_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        editor.project = Project {
+            clips: vec![clip(0), clip(1)],
+            ..Default::default()
+        };
+        editor.monitor.position = 1_000_000_000;
+        editor.selected = 0;
+        editor.selection = vec![0];
+        assert_eq!(
+            editor.project.locate(editor.monitor.position).map(|v| v.0),
+            Some(1)
+        );
+        assert_eq!(editor.split_target(), Some((0, 1_000_000_000)));
+        editor.split();
+        assert_eq!(editor.project.clips.len(), 3);
+        assert_eq!(editor.project.clips[0].end, 1_000_000_000);
+        assert_eq!(editor.project.clips[1].start, 1_000_000_000);
+        assert_eq!(editor.project.clips[2].track, 1);
+    }
 }

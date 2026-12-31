@@ -160,10 +160,13 @@ pub fn symbol(ui: &mut egui::Ui, icon: &str, tip: &str, enabled: bool) -> bool {
             tri(d);
             line((8. * d, -7.), (8. * d, 7.));
         }
-        "cut" => {
+        "cut" | "cutall" => {
             for y in [-4., 4.] {
                 p.circle_stroke(point(-6., y), 2.7, Stroke::new(1.4_f32, ink));
                 line((-3., y), (8., -y * 1.5));
+            }
+            if icon == "cutall" {
+                line((9., -8.), (9., 8.));
             }
         }
         "trash" => {

@@ -12,6 +12,7 @@ pub enum Action {
     Undo,
     Redo,
     Split,
+    SplitAll,
     Duplicate,
     Delete,
     PlayPause,
@@ -37,7 +38,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::Save,
         Self::Open,
         Self::Import,
@@ -45,6 +46,7 @@ impl Action {
         Self::Undo,
         Self::Redo,
         Self::Split,
+        Self::SplitAll,
         Self::Duplicate,
         Self::Delete,
         Self::PlayPause,
@@ -78,6 +80,7 @@ impl Action {
             Self::Undo => "실행 취소",
             Self::Redo => "다시 실행",
             Self::Split => "재생 헤드에서 분할",
+            Self::SplitAll => "재생 헤드에서 모든 트랙 분할",
             Self::Duplicate => "선택 클립 복제",
             Self::Delete => "선택 클립 삭제",
             Self::PlayPause => "재생 / 일시 정지",
@@ -184,6 +187,15 @@ impl Default for Shortcuts {
                 (Undo, Binding::new("Z", true)),
                 (Redo, Binding::new("Y", true)),
                 (Split, Binding::new("B", true)),
+                (
+                    SplitAll,
+                    Binding {
+                        key: "B".into(),
+                        command: true,
+                        shift: true,
+                        alt: false,
+                    },
+                ),
                 (Duplicate, Binding::new("D", true)),
                 (Delete, Binding::new("Delete", false)),
                 (PlayPause, Binding::new("Space", false)),
@@ -388,6 +400,10 @@ mod tests {
         let shortcuts = Shortcuts::default();
         assert_eq!(shortcuts.binding(Action::Save).display(), "Ctrl+S");
         assert_eq!(shortcuts.binding(Action::SelectAll).display(), "Ctrl+A");
+        assert_eq!(
+            shortcuts.binding(Action::SplitAll).display(),
+            "Ctrl+Shift+B"
+        );
         assert_eq!(shortcuts.binding(Action::Cut).display(), "Ctrl+X");
         assert_eq!(shortcuts.binding(Action::Copy).display(), "Ctrl+C");
         assert_eq!(shortcuts.binding(Action::Paste).display(), "Ctrl+V");
