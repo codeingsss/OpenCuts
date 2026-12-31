@@ -127,7 +127,7 @@ impl Tools {
                 "-i",
             ])
             .arg(&c.path);
-            if video {
+            if video && p.track_visible(c.track) {
                 if c.kind == MediaKind::Audio {
                     graph.push_str(&format!(
                         "color=c=black@0:s={w}x{h}:r={}:d={len},format=rgba,setsar=1,setpts=PTS-STARTPTS+{start_seconds}/TB[v{i}];",
@@ -180,7 +180,7 @@ impl Tools {
                     .clips
                     .iter()
                     .enumerate()
-                    .filter(|(_, c)| usize::from(c.track) == track)
+                    .filter(|(_, c)| usize::from(c.track) == track && p.track_visible(c.track))
                     .map(|(i, _)| i)
                     .collect();
                 if clips.is_empty() {

@@ -54,6 +54,13 @@ impl Editor {
                         self.monitor.reset(1_500_000_000);
                     }
                 }
+                "trackcontrols" => {
+                    self.selected = 1;
+                    self.selection = vec![1];
+                    if self.monitor.position != 1_500_000_000 {
+                        self.monitor.reset(1_500_000_000);
+                    }
+                }
                 "rolling" => {
                     self.selected = 0;
                     self.selection = vec![0];

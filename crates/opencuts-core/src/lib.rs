@@ -80,12 +80,37 @@ pub struct AudioEdit {
 pub struct Project {
     pub version: u32,
     pub clips: Vec<Clip>,
+    /// Video lane controls. Old projects default every lane to visible and unlocked.
+    #[serde(default, skip_serializing_if = "all_tracks_default")]
+    pub tracks: [TrackState; 8],
+}
+
+/// Per-video-lane edit protection and video visibility.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct TrackState {
+    pub locked: bool,
+    pub visible: bool,
+}
+
+impl Default for TrackState {
+    fn default() -> Self {
+        Self {
+            locked: false,
+            visible: true,
+        }
+    }
+}
+
+fn all_tracks_default(tracks: &[TrackState; 8]) -> bool {
+    tracks.iter().all(|state| *state == TrackState::default())
 }
 impl Default for Project {
     fn default() -> Self {
         Self {
             version: 1,
             clips: vec![],
+            tracks: [TrackState::default(); 8],
         }
     }
 }
@@ -185,6 +210,11 @@ pub enum Command {
         right: usize,
         start: u64,
     },
+    /// Set a video lane's lock and visibility state. Track is zero-based.
+    SetTrackState {
+        track: u8,
+        state: TrackState,
+    },
 }
 
 impl Project {
@@ -253,11 +283,30 @@ impl Project {
     }
     /// Number of lanes needed to display the highest assigned track.
     pub fn track_count(&self) -> usize {
-        self.clips
+        let clips = self
+            .clips
             .iter()
             .map(|clip| usize::from(clip.track) + 1)
             .max()
-            .unwrap_or(1)
+            .unwrap_or(1);
+        let configured = self
+            .tracks
+            .iter()
+            .rposition(|state| *state != TrackState::default())
+            .map_or(1, |index| index + 1);
+        clips.max(configured)
+    }
+    /// Whether the video from a zero-based lane is shown in preview and export.
+    pub fn track_visible(&self, track: u8) -> bool {
+        self.tracks
+            .get(usize::from(track))
+            .is_none_or(|state| state.visible)
+    }
+    /// Whether edits that change clips on a zero-based lane are rejected.
+    pub fn track_locked(&self, track: u8) -> bool {
+        self.tracks
+            .get(usize::from(track))
+            .is_some_and(|state| state.locked)
     }
     /// Map timeline nanoseconds to a clip index and absolute source nanoseconds.
     /// An exact edit boundary belongs to the clip on its right.
@@ -269,6 +318,7 @@ impl Project {
             let len = c.end - c.start;
             if time >= start
                 && time < start + len
+                && self.track_visible(c.track)
                 && found.is_none_or(|(previous, _)| c.track > self.clips[previous].track)
             {
                 found = Some((i, c.start + time - start));
@@ -281,7 +331,10 @@ impl Project {
     pub fn interval(&self, start: u64, end: u64) -> Result<Self> {
         self.validate()?;
         ensure!(start < end, "End must be after start");
-        let mut result = Project::default();
+        let mut result = Project {
+            tracks: self.tracks,
+            ..Default::default()
+        };
         let starts = self.clip_starts();
         for (index, clip) in self.clips.iter().enumerate() {
             let timeline_start = starts[index];
@@ -801,8 +854,33 @@ impl Project {
                 clips[right].start = right_source_start as u64;
                 clips[right].timeline_start = Some(new_right_start);
             }
+            Command::SetTrackState { track, state } => {
+                let slot = next
+                    .tracks
+                    .get_mut(usize::from(track))
+                    .ok_or_else(|| anyhow::anyhow!("Timeline supports tracks V1 through V8"))?;
+                *slot = state;
+            }
         }
         next.validate()?;
+        for (track, state) in self.tracks.iter().enumerate() {
+            if !state.locked {
+                continue;
+            }
+            let original = self
+                .clips
+                .iter()
+                .filter(|clip| usize::from(clip.track) == track);
+            let changed = next
+                .clips
+                .iter()
+                .filter(|clip| usize::from(clip.track) == track);
+            ensure!(
+                original.eq(changed),
+                "Track V{} is locked. Unlock it before editing.",
+                track + 1
+            );
+        }
         Ok(next)
     }
 }
@@ -1422,6 +1500,129 @@ mod tests {
                 })
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn track_state_survives_legacy_projects_and_blocks_clip_edits() -> Result<()> {
+        let legacy = serde_json::json!({"version": 1, "clips": []});
+        let old: Project = serde_json::from_value(legacy)?;
+        assert!(
+            old.tracks
+                .iter()
+                .all(|state| *state == TrackState::default())
+        );
+        assert!(
+            !serde_json::to_value(&old)?
+                .as_object()
+                .unwrap()
+                .contains_key("tracks")
+        );
+        let make = |track| Clip {
+            timeline_start: Some(0),
+            track,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable path"),
+            start: 0,
+            end: 1_000_000_000,
+            duration: 2_000_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        let project = old
+            .apply(Command::Append(make(0)))?
+            .apply(Command::Append(make(1)))?
+            .apply(Command::SetTrackState {
+                track: 0,
+                state: TrackState {
+                    locked: true,
+                    visible: true,
+                },
+            })?;
+        assert!(project.track_locked(0));
+        assert_eq!(project.locate(0), Some((1, 0)));
+        assert!(project.apply(Command::Remove(0)).is_err());
+        assert!(project.apply(Command::Append(make(0))).is_err());
+        assert!(
+            project
+                .apply(Command::Place {
+                    index: 1,
+                    track: 0,
+                    start: 0
+                })
+                .is_err()
+        );
+        assert!(
+            project
+                .apply(Command::Slip {
+                    index: 0,
+                    start: 100
+                })
+                .is_err()
+        );
+        let other = project.apply(Command::Slip {
+            index: 1,
+            start: 100,
+        })?;
+        assert_eq!(other.clips[1].start, 100);
+        let unlocked = project.apply(Command::SetTrackState {
+            track: 0,
+            state: TrackState::default(),
+        })?;
+        assert!(
+            unlocked
+                .apply(Command::Slip {
+                    index: 0,
+                    start: 100
+                })
+                .is_ok()
+        );
+        assert!(
+            project
+                .apply(Command::SetTrackState {
+                    track: 8,
+                    state: TrackState::default()
+                })
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_video_lane_is_skipped_but_keeps_timeline_and_interval_state() -> Result<()> {
+        let make = |track| Clip {
+            timeline_start: Some(0),
+            track,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable path"),
+            start: 0,
+            end: 2_000_000_000,
+            duration: 2_000_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        let project = Project::default()
+            .apply(Command::Append(make(0)))?
+            .apply(Command::Append(make(1)))?
+            .apply(Command::SetTrackState {
+                track: 1,
+                state: TrackState {
+                    locked: false,
+                    visible: false,
+                },
+            })?;
+        assert!(!project.track_visible(1));
+        assert_eq!(project.locate(500_000_000), Some((0, 500_000_000)));
+        assert_eq!(project.duration(), 2_000_000_000);
+        let portion = project.interval(500_000_000, 1_500_000_000)?;
+        assert!(!portion.track_visible(1));
+        assert_eq!(portion.locate(0), Some((0, 500_000_000)));
+        let restored: Project = serde_json::from_slice(&serde_json::to_vec(&project)?)?;
+        assert_eq!(restored, project);
         Ok(())
     }
 }

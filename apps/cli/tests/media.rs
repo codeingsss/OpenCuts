@@ -1,5 +1,5 @@
 use anyhow::{Result, ensure};
-use opencuts_core::{Command, Project};
+use opencuts_core::{Command, Project, TrackState};
 use opencuts_media::{Tools, preview::Pipe};
 use opencuts_project::{load, save};
 use std::{process::Command as Process, sync::mpsc::RecvTimeoutError, time::Duration};
@@ -521,6 +521,19 @@ fn independent_video_lanes_composite_by_track_order() -> Result<()> {
         overlap_frame[0][0] > overlap_frame[0][2],
         "V2 red should cover V1 blue during overlap"
     );
+    let hidden = project.apply(Command::SetTrackState {
+        track: 1,
+        state: TrackState {
+            locked: false,
+            visible: false,
+        },
+    })?;
+    let hidden_overlap = hidden.interval(1_500_000_000, 1_600_000_000)?;
+    let hidden_frame = receive(tools.preview(&hidden_overlap, true)?)?;
+    assert!(
+        hidden_frame[0][2] > hidden_frame[0][0],
+        "Hidden V2 must reveal V1 in preview"
+    );
 
     let rendered = dir.path().join("composite.mp4");
     tools.render(
@@ -563,6 +576,37 @@ fn independent_video_lanes_composite_by_track_order() -> Result<()> {
     assert!(
         tail_frame[2] > tail_frame[0],
         "V1 must resume after V2 ends"
+    );
+    let hidden_render = dir.path().join("hidden-v2.mp4");
+    tools.render(
+        &hidden,
+        &opencuts_media::Settings {
+            width: 320,
+            height: 180,
+            ..Default::default()
+        },
+        &hidden_render,
+    )?;
+    let hidden_sample = Process::new(tools.0.join("ffmpeg"))
+        .args(["-v", "error", "-ss", "1.5", "-i"])
+        .arg(&hidden_render)
+        .args([
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ])
+        .output()?;
+    ensure!(
+        hidden_sample.status.success() && hidden_sample.stdout.len() >= 3,
+        "Cannot sample hidden render"
+    );
+    assert!(
+        hidden_sample.stdout[2] > hidden_sample.stdout[0],
+        "Hidden V2 must reveal V1 in export"
     );
     Ok(())
 }

@@ -46,10 +46,12 @@ pub enum Action {
     ToggleRollTool,
     ToggleSlipTool,
     ToggleSlideTool,
+    ToggleTrackLock,
+    ToggleTrackVisibility,
 }
 
 impl Action {
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 43] = [
         Self::NewProject,
         Self::Save,
         Self::SaveCopy,
@@ -91,6 +93,8 @@ impl Action {
         Self::ToggleRollTool,
         Self::ToggleSlipTool,
         Self::ToggleSlideTool,
+        Self::ToggleTrackLock,
+        Self::ToggleTrackVisibility,
     ];
 
     pub fn label(self) -> &'static str {
@@ -136,6 +140,8 @@ impl Action {
             Self::ToggleRollTool => "롤링 편집 도구 전환",
             Self::ToggleSlipTool => "슬립 편집 도구 전환",
             Self::ToggleSlideTool => "슬라이드 편집 도구 전환",
+            Self::ToggleTrackLock => "선택 클립의 영상 트랙 잠금 전환",
+            Self::ToggleTrackVisibility => "선택 클립의 영상 트랙 표시 전환",
         }
     }
 }
@@ -306,6 +312,16 @@ impl Default for Shortcuts {
                     Binding {
                         key: "S".into(),
                         command: false,
+                        shift: true,
+                        alt: false,
+                    },
+                ),
+                (ToggleTrackLock, Binding::new("L", true)),
+                (
+                    ToggleTrackVisibility,
+                    Binding {
+                        key: "H".into(),
+                        command: true,
                         shift: true,
                         alt: false,
                     },
@@ -505,6 +521,14 @@ mod tests {
         assert_eq!(
             shortcuts.binding(Action::ToggleSlideTool).display(),
             "Shift+S"
+        );
+        assert_eq!(
+            shortcuts.binding(Action::ToggleTrackLock).display(),
+            "Ctrl+L"
+        );
+        assert_eq!(
+            shortcuts.binding(Action::ToggleTrackVisibility).display(),
+            "Ctrl+Shift+H"
         );
         assert_eq!(parse_key("ArrowRight"), Some(Key::ArrowRight));
         assert_eq!(parse_key("F12"), Some(Key::F12));

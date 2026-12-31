@@ -879,6 +879,23 @@ impl Editor {
             self.jobs_open = !self.jobs_open;
         }
         if !busy && !ctx.wants_keyboard_input() {
+            let selected_track = self
+                .selection
+                .contains(&self.selected)
+                .then(|| self.project.clips.get(self.selected).map(|clip| clip.track))
+                .flatten();
+            if let Some(track) = selected_track {
+                if self.shortcut_pressed(ctx, Action::ToggleTrackLock) {
+                    let mut state = self.project.tracks[track as usize];
+                    state.locked = !state.locked;
+                    self.edit(Command::SetTrackState { track, state });
+                }
+                if self.shortcut_pressed(ctx, Action::ToggleTrackVisibility) {
+                    let mut state = self.project.tracks[track as usize];
+                    state.visible = !state.visible;
+                    self.edit(Command::SetTrackState { track, state });
+                }
+            }
             if self.shortcut_pressed(ctx, Action::ToggleMute) && !self.selection.is_empty() {
                 let mute = self
                     .selection
@@ -1050,6 +1067,7 @@ impl Editor {
 mod shortcut_tests {
     use super::*;
     use eframe::egui::{Event, Key, Modifiers, Pos2, RawInput, Rect};
+    use opencuts_core::{Adjust, Clip, Project};
 
     #[test]
     fn workspace_shortcuts_open_project_form_and_toggle_panels() {
@@ -1082,6 +1100,56 @@ mod shortcut_tests {
         assert!(editor.hide_inspector);
         press(&mut editor, Key::N);
         assert!(!editor.home.active);
+    }
+
+    #[test]
+    fn selected_track_shortcuts_change_project_state() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::default();
+        editor.home.active = true;
+        editor.project = Project {
+            clips: vec![Clip {
+                timeline_start: Some(0),
+                track: 1,
+                kind: MediaKind::Video,
+                path: std::env::current_exe().expect("test executable"),
+                start: 0,
+                end: 1_000_000_000,
+                duration: 1_000_000_000,
+                codec: "fixture".into(),
+                audio: vec![],
+                audio_edits: vec![],
+                adjust: Adjust::default(),
+            }],
+            ..Default::default()
+        };
+        editor.selection = vec![0];
+        let press = |editor: &mut Editor, key, shift| {
+            let modifiers = Modifiers {
+                ctrl: true,
+                command: true,
+                shift,
+                ..Default::default()
+            };
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 900.))),
+                modifiers,
+                events: vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| editor.workspace(ctx));
+        };
+        press(&mut editor, Key::L, false);
+        assert!(editor.project.tracks[1].locked);
+        press(&mut editor, Key::H, true);
+        assert!(!editor.project.tracks[1].visible);
+        assert_eq!(editor.undo.len(), 2);
     }
 }
 fn ui_take_import(ctx: &egui::Context) -> bool {

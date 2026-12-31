@@ -12,13 +12,15 @@ OpenCuts 렌더는 [편집 화면](editor.png), [소스별 오디오 편집](aud
 
 CapCut 공식 가이드의 같은 편집기 화면을 왼쪽에 두고, OpenCuts에서 만든 파랑 V1(3초)과 1초 늦게 시작하는 빨강 V2(1초)를 오른쪽에 두었다. 두 화면은 `target/opencuts-capcut-multitrack-comparison.png`에 나란히 렌더했다. OpenCuts 단독 화면은 [멀티트랙 편집기](multitrack.png)다. OpenCuts 타임라인은 레인마다 클립을 선택할 수 있고, 빈 구간 클릭은 재생 헤드를 옮긴다. CapCut 참고 화면보다 작은 도구 세트와 낮은 밀도는 아직 차이가 있다.
 
+[트랙 제어 화면](track-controls.png)은 같은 합성 미디어에서 V2를 잠그고 숨긴 상태다. V2 클립은 선택과 이후 표시 복구를 위해 타임라인에 남고, 영상은 어두워지며 미리보기에는 V1의 파랑만 나온다. CapCut 참고 화면의 트랙 헤더 조작 동선과 비교해 OpenCuts에도 잠금·표시 버튼과 단축키를 넣었다. 오디오 트랙별 음소거와 파형 배치는 여전히 별도 개선이 필요하다.
+
 ## 다음 비교 기준
 
 [두 트랙 선택 상태](selection-state.png)는 같은 합성 프로젝트의 1440×900 화면이다. 선택 상태는 시각 검사 모드에서 설정했으며, 사각형 드래그 조작 자체는 egui 포인터 이벤트 테스트로 검증했다. CapCut 참고 화면과 비교하면 클립 테두리와 현재 선택 수는 분명하지만, 타임라인 도구의 배치와 오디오 레인 시각화는 아직 차이가 있다.
 
 [롤링 도구 화면](rolling-tool.png)은 파란 클립 2초와 빨간 클립 1초가 같은 V1 트랙에서 맞닿은 합성 프로젝트다. 활성화된 롤 버튼과 두 클립의 경계를 확인할 수 있다. 실제 경계 드래그는 포인터 입력 테스트로, 경계를 옮긴 뒤 미리보기와 MP4 출력의 색 전환이 바뀌는 것은 FFmpeg 통합 테스트로 검증했다. [슬립 도구 화면](slip-tool.png)은 한 클립의 소스 시작 0.90초·끝 1.90초를 표시하며 0.5초 시점의 빨강 미리보기를 보여준다. [슬라이드 도구 화면](slide-tool.png)은 V1에 맞닿은 파랑·노랑·빨강 세 클립과 활성화된 슬라이드 버튼을 보여준다. 슬립과 슬라이드의 소스/경계 변화는 각각 미리보기와 MP4 출력 통합 테스트로 확인했다. CapCut 참고 화면의 여러 편집 도구에 비해 OpenCuts에는 아직 도구 선택 메뉴와 오디오 파형 레인 배치에 차이가 있다.
 
-- CapCut PC의 공개 단축키표에는 Ctrl+A 전체 선택, Ctrl+D 복제, Ctrl+Shift+D 간격을 닫는 삭제, Ctrl+Shift+B 전체 트랙 분할, Q/W 리플 트림, Shift+←/→ 5프레임 이동, M 음소거와 R 90도 회전이 나온다. OpenCuts는 Ctrl+A·Ctrl/Shift 클릭, 빈 트랙 사각형 선택, 묶음 이동·복제·삭제, 트랙별 간격 닫는 삭제, 선택 클립과 전체 트랙 분할, Q/W 리플 트림, 5프레임 이동, 선택 묶음 음소거와 회전, Ctrl+X/C/V 편집기 내부 복사/붙여넣기를 연결했다. 현재 단축키 설정은 41개 동작이며 T 롤·S 슬립·Shift+S 슬라이드 도구, 새 프로젝트·복사본 저장·패널 토글·렌더 대기열도 포함한다. [겹친 트랙 분할 전 화면](split-all.png)에서 선택 상태와 재생 헤드 위치를 확인할 수 있다. 참고: [CapCut Desktop Tutorial 단축키 표](https://www.capcut.com/resource/capcut-desktop-tutorial#keyboard-shortcuts-cheat-sheet).
+- CapCut PC의 공개 단축키표에는 Ctrl+A 전체 선택, Ctrl+D 복제, Ctrl+Shift+D 간격을 닫는 삭제, Ctrl+Shift+B 전체 트랙 분할, Q/W 리플 트림, Shift+←/→ 5프레임 이동, M 음소거와 R 90도 회전이 나온다. OpenCuts는 Ctrl+A·Ctrl/Shift 클릭, 빈 트랙 사각형 선택, 묶음 이동·복제·삭제, 트랙별 간격 닫는 삭제, 선택 클립과 전체 트랙 분할, Q/W 리플 트림, 5프레임 이동, 선택 묶음 음소거와 회전, Ctrl+X/C/V 편집기 내부 복사/붙여넣기를 연결했다. 현재 단축키 설정은 43개 동작이며 T 롤·S 슬립·Shift+S 슬라이드 도구, 새 프로젝트·복사본 저장·패널 토글·렌더 대기열, Ctrl+L 트랙 잠금과 Ctrl+Shift+H 트랙 표시 전환도 포함한다. [겹친 트랙 분할 전 화면](split-all.png)에서 선택 상태와 재생 헤드 위치를 확인할 수 있다. 참고: [CapCut Desktop Tutorial 단축키 표](https://www.capcut.com/resource/capcut-desktop-tutorial#keyboard-shortcuts-cheat-sheet).
 - 미디어함에 종류별 필터·정렬 동선을 실제 기능으로 추가한다.
 - 오디오 파형의 위치 간격, 같은 레인에서 겹치는 클립의 편집 규칙을 추가해 CapCut과 조작 동선을 프레임 단위로 비교한다.
 - 미리보기와 속성 패널의 실제 조작을 프레임 단위로 확인하고, 세부 디자인은 OpenCuts 고유 형태로 유지한다.

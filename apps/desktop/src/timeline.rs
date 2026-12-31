@@ -7,7 +7,7 @@ use crate::{
 use eframe::egui::{
     self, Align2, Color32 as C, FontId, Pos2, Rect, Stroke, StrokeKind, pos2, vec2,
 };
-use opencuts_core::{Command, MediaKind, Project};
+use opencuts_core::{Command, MediaKind, Project, TrackState};
 #[derive(Clone, Copy)]
 enum Drag {
     In(usize),
@@ -38,6 +38,7 @@ pub struct Timeline {
     slipping: bool,
     sliding: bool,
     slide_blocked: bool,
+    locked_drag: Option<u8>,
     fit: bool,
 }
 impl Default for Timeline {
@@ -56,6 +57,7 @@ impl Default for Timeline {
             slipping: false,
             sliding: false,
             slide_blocked: false,
+            locked_drag: None,
             fit: true,
         }
     }
@@ -225,8 +227,9 @@ impl Timeline {
                 ui.horizontal_top(|ui| {
                     let (labels, _) =
                         ui.allocate_exact_size(vec2(82., timeline_height), egui::Sense::hover());
+                    let label_painter = ui.painter().clone();
                     let draw = |y, label: String, ink| {
-                        ui.painter().text(
+                        label_painter.text(
                             labels.min + vec2(6., y),
                             Align2::LEFT_CENTER,
                             label,
@@ -235,11 +238,63 @@ impl Timeline {
                         );
                     };
                     for track in 0..video_tracks {
+                        let state = p.tracks[track];
                         draw(
                             video_top + video_height * track as f32 + 17.,
                             format!("V{}", track + 1),
-                            if track == 0 { WHITE } else { MUTED },
+                            if !state.visible {
+                                BORDER
+                            } else if track == 0 {
+                                WHITE
+                            } else {
+                                MUTED
+                            },
                         );
+                        let y = labels.top() + video_top + video_height * track as f32 + 5.;
+                        let lock_rect =
+                            Rect::from_min_size(pos2(labels.left() + 31., y), vec2(21., 22.));
+                        if ui
+                            .put(
+                                lock_rect,
+                                egui::Button::new(if state.locked { "잠" } else { "열" }).small(),
+                            )
+                            .on_hover_text(if state.locked {
+                                "트랙 잠금 해제"
+                            } else {
+                                "트랙 잠금"
+                            })
+                            .clicked()
+                        {
+                            action = Some(Command::SetTrackState {
+                                track: track as u8,
+                                state: TrackState {
+                                    locked: !state.locked,
+                                    ..state
+                                },
+                            });
+                        }
+                        let eye_rect =
+                            Rect::from_min_size(pos2(labels.left() + 56., y), vec2(21., 22.));
+                        if ui
+                            .put(
+                                eye_rect,
+                                egui::Button::new(if state.visible { "표" } else { "숨" }).small(),
+                            )
+                            .on_hover_text(if state.visible {
+                                "영상 트랙 숨기기"
+                            } else {
+                                "영상 트랙 표시"
+                            })
+                            .clicked()
+                        {
+                            action = Some(Command::SetTrackState {
+                                track: track as u8,
+                                state: TrackState {
+                                    visible: !state.visible,
+                                    ..state
+                                },
+                            });
+                        }
                     }
                     for track in 0..audio_tracks {
                         draw(
@@ -335,7 +390,13 @@ impl Timeline {
                                             modifiers,
                                         );
                                     }
-                                    if self.rolling || modifiers.alt {
+                                    self.locked_drag = selection.iter().find_map(|index| {
+                                        p.clips.get(*index).and_then(|clip| {
+                                            p.track_locked(clip.track).then_some(clip.track)
+                                        })
+                                    });
+                                    if self.locked_drag.is_none() && (self.rolling || modifiers.alt)
+                                    {
                                         let clip = &p.clips[hit];
                                         let from = starts[hit];
                                         let to = from + clip.end - clip.start;
@@ -363,6 +424,7 @@ impl Timeline {
                                         }
                                     }
                                     if self.drag.is_none()
+                                        && self.locked_drag.is_none()
                                         && self.slipping
                                         && selection.len() == 1
                                         && selection.contains(&hit)
@@ -370,6 +432,7 @@ impl Timeline {
                                         self.drag = Some(Drag::Slip(hit));
                                     }
                                     if self.drag.is_none()
+                                        && self.locked_drag.is_none()
                                         && self.sliding
                                         && selection.len() == 1
                                         && selection.contains(&hit)
@@ -401,7 +464,10 @@ impl Timeline {
                                             self.slide_blocked = true;
                                         }
                                     }
-                                    if self.drag.is_none() && !self.slide_blocked {
+                                    if self.drag.is_none()
+                                        && !self.slide_blocked
+                                        && self.locked_drag.is_none()
+                                    {
                                         for (i, c) in p.clips.iter().enumerate() {
                                             let from = starts[i];
                                             let to = from + (c.end - c.start);
@@ -452,6 +518,7 @@ impl Timeline {
                             }
                             if duration > 0
                                 && self.drag.is_none()
+                                && self.locked_drag.is_none()
                                 && !self.slide_blocked
                                 && self.marquee.is_none()
                                 && (response.clicked() || response.dragged())
@@ -578,6 +645,11 @@ impl Timeline {
                                 } else {
                                     C::from_rgb(42, 74, 107)
                                 };
+                                let color = if p.track_visible(c.track) {
+                                    color
+                                } else {
+                                    color.gamma_multiply(0.45)
+                                };
                                 painter.rect_filled(item, 5., color);
                                 let inside = ui.painter_at(item);
                                 let art = bin.art.get(&c.path);
@@ -607,7 +679,11 @@ impl Timeline {
                                                 vec2(92., 52.),
                                             ),
                                             Rect::from_min_max(egui::Pos2::ZERO, pos2(1., 1.)),
-                                            C::from_gray(205),
+                                            C::from_gray(if p.track_visible(c.track) {
+                                                205
+                                            } else {
+                                                90
+                                            }),
                                         );
                                         px += 92.;
                                     }
@@ -622,7 +698,11 @@ impl Timeline {
                                     Align2::LEFT_CENTER,
                                     format!("{label}   {:.2}s", (c.end - c.start) as f64 / 1e9),
                                     FontId::proportional(12.),
-                                    WHITE,
+                                    if p.track_visible(c.track) {
+                                        WHITE
+                                    } else {
+                                        MUTED
+                                    },
                                 );
                                 if selected && item.width() > 25. {
                                     if let Some(v) = response.hover_pos()
@@ -971,6 +1051,17 @@ impl Timeline {
                                     MINT,
                                 );
                             }
+                            if let Some(track) = self.locked_drag
+                                && let Some(pointer) = response.interact_pointer_pos()
+                            {
+                                painter.text(
+                                    pos2(pointer.x, top + 6.),
+                                    Align2::CENTER_TOP,
+                                    format!("V{} 잠금 해제 후 편집하세요", track + 1),
+                                    FontId::proportional(12.),
+                                    MINT,
+                                );
+                            }
                             if let Some(origin) = self.marquee
                                 && let Some(pointer) = response.interact_pointer_pos()
                             {
@@ -1028,6 +1119,7 @@ impl Timeline {
                             if !ui.input(|i| i.pointer.primary_down()) {
                                 self.drag = None;
                                 self.slide_blocked = false;
+                                self.locked_drag = None;
                                 self.marquee = None;
                                 self.marquee_base.clear();
                                 self.selection_press = None;
@@ -1097,6 +1189,64 @@ fn update_selection(
 mod tests {
     use super::*;
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
+
+    #[test]
+    fn track_header_buttons_emit_lock_and_visibility_commands() {
+        let ctx = egui::Context::default();
+        let mut lane = Timeline::default();
+        let project = Project::default();
+        let mut selected = 0;
+        let mut selection = Vec::new();
+        let mut monitor = Monitor::default();
+        let bin = Bin::default();
+        let mut frame = |events: Vec<Event>| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 500.))),
+                events,
+                ..Default::default()
+            };
+            let mut action = None;
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    action = lane.draw(
+                        ui,
+                        &project,
+                        &mut selected,
+                        &mut selection,
+                        &mut monitor,
+                        &bin,
+                    );
+                });
+            });
+            action
+        };
+        let click = |x, y, pressed| {
+            let pos = pos2(x, y);
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        };
+        frame(vec![]);
+        frame(click(50., 53., true));
+        let command = frame(click(50., 53., false));
+        assert!(matches!(
+            command,
+            Some(Command::SetTrackState { track: 0, state }) if state.locked && state.visible
+        ));
+        frame(click(75., 53., true));
+        let command = frame(click(75., 53., false));
+        assert!(matches!(
+            command,
+            Some(Command::SetTrackState { track: 0, state }) if !state.locked && !state.visible
+        ));
+    }
+
     #[test]
     fn roll_tool_shortcut_toggles_the_edit_mode() {
         let ctx = egui::Context::default();
