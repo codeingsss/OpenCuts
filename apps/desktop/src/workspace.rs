@@ -43,9 +43,15 @@ impl Editor {
     fn top(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         ui.horizontal_centered(|ui| {
-            if ui
+            let new_requested = !self.renders.busy()
+                && self.pending.is_none()
+                && !self.output.open
+                && self.shortcut_pressed(&ctx, Action::NewProject);
+            let go_home = ui
                 .add_enabled(!self.renders.busy(), Button::new("‹ 프로젝트"))
                 .clicked()
+                || new_requested;
+            if go_home
                 && (!self.dirty
                     || rfd::MessageDialog::new()
                         .set_title("저장하지 않은 변경을 버리고 프로젝트 목록으로 돌아갈까요?")
@@ -55,9 +61,14 @@ impl Editor {
             {
                 let recent = std::mem::take(&mut self.home.recent);
                 let encoders = std::mem::take(&mut self.output.encoders);
+                let shortcuts = std::mem::take(&mut self.shortcuts);
                 *self = Self::default();
                 self.home.recent = recent;
                 self.output.encoders = encoders;
+                self.shortcuts = shortcuts;
+                if new_requested {
+                    self.new_form();
+                }
                 ctx.request_repaint();
                 return;
             }
@@ -137,7 +148,13 @@ impl Editor {
                     ui.close_menu();
                 }
             });
-            if ui.button("복사본 저장").clicked()
+            if (ui
+                .button(format!(
+                    "복사본 저장   {}",
+                    self.shortcuts.binding(Action::SaveCopy).display()
+                ))
+                .clicked()
+                || !self.output.open && self.shortcut_pressed(&ctx, Action::SaveCopy))
                 && let Some(path) = FileDialog::new()
                     .set_file_name("edit.ocproject")
                     .save_file()
@@ -180,15 +197,38 @@ impl Editor {
                     self.output.open = true;
                 }
                 ui.menu_button("작업 공간", |ui| {
-                    if ui.button("단축키 설정…").clicked() {
+                    if ui
+                        .button(format!(
+                            "단축키 설정…   {}",
+                            self.shortcuts.binding(Action::ShortcutSettings).display()
+                        ))
+                        .clicked()
+                    {
                         self.shortcuts_open = true;
                         ui.close_menu();
                     }
-                    if ui.selectable_label(!self.hide_bin, "미디어 패널").clicked() {
+                    if ui
+                        .selectable_label(
+                            !self.hide_bin,
+                            format!(
+                                "미디어 패널   {}",
+                                self.shortcuts.binding(Action::ToggleMediaPanel).display()
+                            ),
+                        )
+                        .clicked()
+                    {
                         self.hide_bin = !self.hide_bin;
                     }
                     if ui
-                        .selectable_label(!self.hide_inspector, "속성 패널")
+                        .selectable_label(
+                            !self.hide_inspector,
+                            format!(
+                                "속성 패널   {}",
+                                self.shortcuts
+                                    .binding(Action::ToggleInspectorPanel)
+                                    .display()
+                            ),
+                        )
                         .clicked()
                     {
                         self.hide_inspector = !self.hide_inspector;
@@ -824,6 +864,20 @@ impl Editor {
         if !busy && !self.project.clips.is_empty() && self.shortcut_pressed(ctx, Action::Export) {
             self.output.open = true;
         }
+        if !busy && self.shortcut_pressed(ctx, Action::ToggleMediaPanel) {
+            self.hide_bin = !self.hide_bin;
+        }
+        if !busy && self.shortcut_pressed(ctx, Action::ToggleInspectorPanel) {
+            self.hide_inspector = !self.hide_inspector;
+        }
+        if !busy && self.shortcut_pressed(ctx, Action::ShortcutSettings) {
+            self.shortcuts_open = !self.shortcuts_open;
+        }
+        if (self.renders.busy() || !self.renders.results_empty())
+            && self.shortcut_pressed(ctx, Action::RenderQueue)
+        {
+            self.jobs_open = !self.jobs_open;
+        }
         if !busy && !ctx.wants_keyboard_input() {
             if self.shortcut_pressed(ctx, Action::ToggleMute) && !self.selection.is_empty() {
                 let mute = self
@@ -893,7 +947,12 @@ impl Editor {
                         ui.spinner();
                     }
                     if (self.renders.busy() || !self.renders.results_empty())
-                        && ui.button("렌더 대기열").clicked()
+                        && ui
+                            .button(format!(
+                                "렌더 대기열   {}",
+                                self.shortcuts.binding(Action::RenderQueue).display()
+                            ))
+                            .clicked()
                     {
                         self.jobs_open = !self.jobs_open;
                     }
@@ -984,6 +1043,45 @@ impl Editor {
                         .show(ui, &self.project, &mut self.selected, &self.shortcuts)
                 });
             });
+    }
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::*;
+    use eframe::egui::{Event, Key, Modifiers, Pos2, RawInput, Rect};
+
+    #[test]
+    fn workspace_shortcuts_open_project_form_and_toggle_panels() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::default();
+        editor.home.active = true;
+        let modifiers = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        let press = |editor: &mut Editor, key| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 900.))),
+                modifiers,
+                events: vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| editor.workspace(ctx));
+        };
+        press(&mut editor, Key::Num1);
+        assert!(editor.hide_bin);
+        press(&mut editor, Key::Num2);
+        assert!(editor.hide_inspector);
+        press(&mut editor, Key::N);
+        assert!(!editor.home.active);
     }
 }
 fn ui_take_import(ctx: &egui::Context) -> bool {

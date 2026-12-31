@@ -5,7 +5,9 @@ use std::{collections::BTreeMap, path::PathBuf};
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
+    NewProject,
     Save,
+    SaveCopy,
     Open,
     Import,
     Export,
@@ -37,11 +39,17 @@ pub enum Action {
     Cut,
     Copy,
     Paste,
+    ToggleMediaPanel,
+    ToggleInspectorPanel,
+    ShortcutSettings,
+    RenderQueue,
 }
 
 impl Action {
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 38] = [
+        Self::NewProject,
         Self::Save,
+        Self::SaveCopy,
         Self::Open,
         Self::Import,
         Self::Export,
@@ -73,11 +81,17 @@ impl Action {
         Self::Cut,
         Self::Copy,
         Self::Paste,
+        Self::ToggleMediaPanel,
+        Self::ToggleInspectorPanel,
+        Self::ShortcutSettings,
+        Self::RenderQueue,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::NewProject => "새 프로젝트",
             Self::Save => "프로젝트 저장",
+            Self::SaveCopy => "프로젝트 복사본 저장",
             Self::Open => "프로젝트 열기",
             Self::Import => "미디어 가져오기",
             Self::Export => "내보내기 패널",
@@ -109,6 +123,10 @@ impl Action {
             Self::Cut => "선택 클립 잘라내기",
             Self::Copy => "선택 클립 복사",
             Self::Paste => "재생 헤드에 붙여넣기",
+            Self::ToggleMediaPanel => "미디어 패널 표시/숨기기",
+            Self::ToggleInspectorPanel => "속성 패널 표시/숨기기",
+            Self::ShortcutSettings => "단축키 설정 열기",
+            Self::RenderQueue => "렌더 대기열 표시/숨기기",
         }
     }
 }
@@ -186,7 +204,17 @@ impl Default for Shortcuts {
         use Action::*;
         Self {
             bindings: BTreeMap::from([
+                (NewProject, Binding::new("N", true)),
                 (Save, Binding::new("S", true)),
+                (
+                    SaveCopy,
+                    Binding {
+                        key: "S".into(),
+                        command: true,
+                        shift: true,
+                        alt: false,
+                    },
+                ),
                 (Open, Binding::new("O", true)),
                 (Import, Binding::new("I", true)),
                 (Export, Binding::new("E", true)),
@@ -250,6 +278,18 @@ impl Default for Shortcuts {
                 (Cut, Binding::new("X", true)),
                 (Copy, Binding::new("C", true)),
                 (Paste, Binding::new("V", true)),
+                (ToggleMediaPanel, Binding::new("1", true)),
+                (ToggleInspectorPanel, Binding::new("2", true)),
+                (
+                    ShortcutSettings,
+                    Binding {
+                        key: "K".into(),
+                        command: true,
+                        shift: false,
+                        alt: true,
+                    },
+                ),
+                (RenderQueue, Binding::new("J", true)),
             ]),
             capturing: None,
             error: String::new(),
@@ -297,18 +337,24 @@ impl Shortcuts {
     }
 
     pub fn window(&mut self, ctx: &egui::Context, open: &mut bool) {
+        let screen = ctx.screen_rect();
+        let height = (screen.height() - 80.).clamp(320., 760.);
         egui::Window::new("단축키 설정")
             .open(open)
             .default_width(500.)
-            .max_height(850.)
+            .default_pos(egui::pos2(
+                screen.center().x - 250.,
+                screen.center().y - height / 2.,
+            ))
+            .max_height(height)
             .show(ctx, |ui| {
                 ui.label(
                     "기록을 누른 뒤 새 키 조합을 입력하세요. Ctrl, Shift, Alt 조합을 지원합니다.",
                 );
                 ui.separator();
                 egui::ScrollArea::vertical()
-                    .max_height(760.)
-                    .min_scrolled_height(700.)
+                    .max_height(height - 95.)
+                    .min_scrolled_height(height - 95.)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         egui::Grid::new("shortcut-grid")
@@ -407,6 +453,20 @@ mod tests {
     fn defaults_and_recorded_key_names_parse() {
         let shortcuts = Shortcuts::default();
         assert_eq!(shortcuts.binding(Action::Save).display(), "Ctrl+S");
+        assert_eq!(shortcuts.binding(Action::NewProject).display(), "Ctrl+N");
+        assert_eq!(
+            shortcuts.binding(Action::SaveCopy).display(),
+            "Ctrl+Shift+S"
+        );
+        assert_eq!(
+            shortcuts.binding(Action::ToggleMediaPanel).display(),
+            "Ctrl+1"
+        );
+        assert_eq!(
+            shortcuts.binding(Action::ShortcutSettings).display(),
+            "Ctrl+Alt+K"
+        );
+        assert_eq!(parse_key("1"), Some(Key::Num1));
         assert_eq!(shortcuts.binding(Action::SelectAll).display(), "Ctrl+A");
         assert_eq!(
             shortcuts.binding(Action::SplitAll).display(),
