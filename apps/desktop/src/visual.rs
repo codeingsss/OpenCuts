@@ -42,7 +42,14 @@ impl Editor {
                 "audio" => self.tab = 1,
                 "audiobus" => {
                     self.tab = 1;
-                    self.monitor.track = Some(1);
+                    self.monitor.audio = crate::monitor::MonitorAudio::Stream(1);
+                    if self.monitor.position != 1_000_000_000 {
+                        self.monitor.reset(1_000_000_000);
+                    }
+                }
+                "audiomix" => {
+                    self.tab = 1;
+                    self.monitor.audio = crate::monitor::MonitorAudio::Mix;
                     if self.monitor.position != 1_000_000_000 {
                         self.monitor.reset(1_000_000_000);
                     }

@@ -96,7 +96,12 @@ impl Tools {
         s: &Settings,
         video: bool,
         audio: &[usize],
+        monitor_mix: bool,
     ) -> Result<Command> {
+        ensure!(
+            !monitor_mix || !audio.is_empty(),
+            "Monitor mix needs audio tracks"
+        );
         let mut cmd = self.tool("ffmpeg");
         cmd.args(["-v", "error", "-nostdin"]);
         let mut graph = String::new();
@@ -237,6 +242,16 @@ impl Tools {
                 .collect::<String>();
             graph.push_str(&format!(";[abase{j}]{inputs}amix=inputs={}:duration=longest:normalize=0,atrim=end_sample={total_samples},asetpts=PTS-STARTPTS[out{j}]",labels.len()+1));
         }
+        if monitor_mix {
+            let inputs = (0..audio.len())
+                .map(|index| format!("[out{index}]"))
+                .collect::<String>();
+            if audio.len() == 1 {
+                graph.push_str(";[out0]anull[monitor_mix]");
+            } else {
+                graph.push_str(&format!(";{inputs}amix=inputs={}:duration=longest:normalize=0,atrim=end_sample={total_samples},asetpts=PTS-STARTPTS[monitor_mix]",audio.len()));
+            }
+        }
         cmd.args(["-filter_complex", &graph]);
         Ok(cmd)
     }
@@ -301,7 +316,7 @@ impl Tools {
         {
             self.test_device(s)?;
         }
-        let mut cmd = self.sequence(p, s, video, audio)?;
+        let mut cmd = self.sequence(p, s, video, audio, false)?;
 
         if video {
             cmd.args(["-map", "[video]"]);

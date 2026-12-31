@@ -89,7 +89,7 @@ impl Tools {
             pixel: "rgb24".into(),
             ..Default::default()
         };
-        let mut cmd = self.sequence(p, &s, true, &[])?;
+        let mut cmd = self.sequence(p, &s, true, &[], false)?;
         cmd.args(["-map", "[video]"]);
         if still {
             cmd.args(["-frames:v", "1"]);
@@ -101,9 +101,37 @@ impl Tools {
     pub fn monitor(&self, p: &Project, track: usize) -> Result<Pipe> {
         p.validate()?;
         ensure!(!p.clips.is_empty(), "Empty preview");
-        let mut cmd = self.sequence(p, &Settings::default(), false, &[track])?;
+        let mut cmd = self.sequence(p, &Settings::default(), false, &[track], false)?;
         cmd.args([
             "-map", "[out0]", "-f", "s16le", "-ac", "2", "-ar", "48000", "pipe:1",
+        ]);
+        Pipe::start(cmd, 48000 * 4 / RATE as usize)
+    }
+
+    /// Decode all project audio stream ordinals as one stereo 48 kHz monitor mix.
+    /// Per-clip edits and project Mute/Solo states use the export filter path.
+    pub fn monitor_mix(&self, p: &Project) -> Result<Pipe> {
+        p.validate()?;
+        ensure!(!p.clips.is_empty(), "Empty preview");
+        let count = p
+            .clips
+            .iter()
+            .map(|clip| clip.audio.len())
+            .max()
+            .unwrap_or(0);
+        ensure!(count > 0, "No audio streams to mix");
+        let tracks = (0..count).collect::<Vec<_>>();
+        let mut cmd = self.sequence(p, &Settings::default(), false, &tracks, true)?;
+        cmd.args([
+            "-map",
+            "[monitor_mix]",
+            "-f",
+            "s16le",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "pipe:1",
         ]);
         Pipe::start(cmd, 48000 * 4 / RATE as usize)
     }

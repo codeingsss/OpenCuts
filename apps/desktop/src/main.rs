@@ -95,12 +95,11 @@ impl Editor {
                 self.media = bin::Bin::default();
                 self.project = p;
                 self.monitor.reset(0);
-                self.monitor.track = self
-                    .project
-                    .clips
-                    .iter()
-                    .any(|c| !c.audio.is_empty())
-                    .then_some(0);
+                self.monitor.audio = if self.project.clips.iter().any(|c| !c.audio.is_empty()) {
+                    monitor::MonitorAudio::Stream(0)
+                } else {
+                    monitor::MonitorAudio::Mute
+                };
                 self.undo.clear();
                 self.redo.clear();
                 self.selected = 0;
@@ -118,8 +117,10 @@ impl Editor {
                     self.selected = p.clips.len() - 1;
                     self.selection = vec![self.selected];
                     self.monitor.reset(self.project.duration());
-                    if self.project.clips.is_empty() {
-                        self.monitor.track = (!p.clips[0].audio.is_empty()).then_some(0);
+                    if !self.project.clips.iter().any(|c| !c.audio.is_empty())
+                        && p.clips.iter().any(|c| !c.audio.is_empty())
+                    {
+                        self.monitor.audio = monitor::MonitorAudio::Stream(0);
                     }
                 }
                 self.monitor
@@ -273,6 +274,33 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod history_tests {
     use super::*;
+
+    #[test]
+    fn adding_first_audio_stream_selects_a1_after_video_only_clips() {
+        let mut editor = Editor::default();
+        let clip = |audio| opencuts_core::Clip {
+            timeline_start: None,
+            track: 0,
+            kind: opencuts_core::MediaKind::Video,
+            path: std::env::current_exe().expect("test executable"),
+            start: 0,
+            end: 1_000_000_000,
+            duration: 1_000_000_000,
+            codec: "fixture".into(),
+            audio,
+            audio_edits: vec![],
+            adjust: Default::default(),
+        };
+        editor.project.clips.push(clip(vec![]));
+        assert_eq!(editor.monitor.audio, monitor::MonitorAudio::Mute);
+        let next = editor
+            .project
+            .apply(Command::Append(clip(vec!["Mic".into()])))
+            .expect("append first audio clip");
+        editor.accept(Event::Edited(next));
+        assert_eq!(editor.monitor.audio, monitor::MonitorAudio::Stream(0));
+    }
+
     #[test]
     fn slider_drag_creates_one_history_step() {
         let ctx = egui::Context::default();

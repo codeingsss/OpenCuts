@@ -1,4 +1,4 @@
-use crate::{Editor, Event, bin::name, shortcuts::Action, skin::*};
+use crate::{Editor, Event, bin::name, monitor::MonitorAudio, shortcuts::Action, skin::*};
 use anyhow::ensure;
 use eframe::egui::{self, Align, Button, Layout, RichText, vec2};
 use opencuts_core::{Command, MediaKind};
@@ -457,7 +457,7 @@ impl Editor {
                     ui.separator();
                     muted(ui, "\u{c18c}\u{c2a4} \u{c2a4}\u{d2b8}\u{b9bc}");
                     let mut audio_action = None;
-                    let old_track = self.monitor.track;
+                    let old_track = self.monitor.audio;
                     egui::ScrollArea::vertical()
                         .max_height(280.)
                         .show(ui, |ui| {
@@ -467,8 +467,8 @@ impl Editor {
                                 ui.group(|ui| {
                                     ui.horizontal(|ui| {
                                         ui.radio_value(
-                                            &mut self.monitor.track,
-                                            Some(track),
+                                            &mut self.monitor.audio,
+                                            MonitorAudio::Stream(track),
                                             format!("{}  {name}", track + 1),
                                         );
                                         ui.checkbox(&mut value.mute, "\u{c74c}\u{c18c}\u{ac70}");
@@ -502,7 +502,7 @@ impl Editor {
                     if let Some(command) = audio_action {
                         self.edit(command);
                         self.monitor.seek(self.monitor.position);
-                    } else if old_track != self.monitor.track {
+                    } else if old_track != self.monitor.audio {
                         self.monitor.seek(self.monitor.position);
                     }
                 } else {
@@ -896,7 +896,7 @@ impl Editor {
                     self.edit(Command::SetTrackState { track, state });
                 }
             }
-            if let Some(track) = self.monitor.track
+            if let MonitorAudio::Stream(track) = self.monitor.audio
                 && self
                     .project
                     .clips
@@ -1152,7 +1152,7 @@ mod shortcut_tests {
             ..Default::default()
         };
         editor.selection = vec![0];
-        editor.monitor.track = Some(1);
+        editor.monitor.audio = MonitorAudio::Stream(1);
         let press = |editor: &mut Editor, key, shift, alt| {
             let modifiers = Modifiers {
                 ctrl: true,

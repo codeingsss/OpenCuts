@@ -1,7 +1,7 @@
 use crate::shortcuts::{Action, Shortcuts};
 use crate::{
     bin::{Bin, name},
-    monitor::Monitor,
+    monitor::{Monitor, MonitorAudio},
     skin::*,
 };
 use eframe::egui::{
@@ -340,7 +340,9 @@ impl Timeline {
                             .on_hover_text("이 오디오 스트림을 Solo 재생에 포함/제외")
                             .clicked()
                         {
-                            m.track = Some(track);
+                            if m.audio != MonitorAudio::Mix {
+                                m.audio = MonitorAudio::Stream(track);
+                            }
                             action = Some(Command::SetAudioTrackState {
                                 track,
                                 state: AudioTrackState {
@@ -1316,7 +1318,7 @@ mod tests {
         let mut selection = vec![0];
         let mut monitor = Monitor::default();
         let bin = Bin::default();
-        let mut frame = |events: Vec<Event>| {
+        let mut frame = |events: Vec<Event>, monitor: &mut Monitor| {
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 500.))),
                 events,
@@ -1325,14 +1327,7 @@ mod tests {
             let mut action = None;
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    action = lane.draw(
-                        ui,
-                        &project,
-                        &mut selected,
-                        &mut selection,
-                        &mut monitor,
-                        &bin,
-                    );
+                    action = lane.draw(ui, &project, &mut selected, &mut selection, monitor, &bin);
                 });
             });
             action
@@ -1349,20 +1344,28 @@ mod tests {
                 },
             ]
         };
-        frame(vec![]);
-        frame(click(50., 202., true));
-        let mute = frame(click(50., 202., false));
+        frame(vec![], &mut monitor);
+        frame(click(50., 202., true), &mut monitor);
+        let mute = frame(click(50., 202., false), &mut monitor);
         assert!(matches!(
             mute,
             Some(Command::SetAudioTrackState { track: 0, state }) if state.mute && !state.solo
         ));
-        frame(click(75., 246., true));
-        let solo = frame(click(75., 246., false));
+        frame(click(75., 246., true), &mut monitor);
+        let solo = frame(click(75., 246., false), &mut monitor);
         assert!(matches!(
             solo,
             Some(Command::SetAudioTrackState { track: 1, state }) if !state.mute && state.solo
         ));
-        assert_eq!(monitor.track, Some(1));
+        assert_eq!(monitor.audio, MonitorAudio::Stream(1));
+        monitor.audio = MonitorAudio::Mix;
+        frame(click(75., 246., true), &mut monitor);
+        let solo = frame(click(75., 246., false), &mut monitor);
+        assert!(matches!(
+            solo,
+            Some(Command::SetAudioTrackState { track: 1, .. })
+        ));
+        assert_eq!(monitor.audio, MonitorAudio::Mix);
     }
 
     #[test]

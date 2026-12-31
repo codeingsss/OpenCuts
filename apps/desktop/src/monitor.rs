@@ -1,5 +1,5 @@
 use crate::shortcuts::{Action, Shortcuts};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use eframe::egui;
 use opencuts_core::Project;
 use opencuts_media::{
@@ -12,6 +12,15 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+/// Audio routed to the editor monitor. The project keeps the bus edits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MonitorAudio {
+    #[default]
+    Mute,
+    Mix,
+    Stream(usize),
+}
 
 struct Session {
     cancel: Sender<()>,
@@ -40,13 +49,18 @@ struct Audio {
     _device: OutputStream,
 }
 impl Audio {
-    fn open(tools: &Tools, p: &Project, track: usize) -> Result<Self> {
+    fn open(tools: &Tools, p: &Project, mode: MonitorAudio) -> Result<Self> {
+        let pipe = match mode {
+            MonitorAudio::Mute => bail!("Monitor audio is muted"),
+            MonitorAudio::Mix => tools.monitor_mix(p)?,
+            MonitorAudio::Stream(track) => tools.monitor(p, track)?,
+        };
         let (device, handle) =
             OutputStream::try_default().context("Audio output unavailable. Choose Mute")?;
         let sink = Sink::try_new(&handle)?;
         sink.pause();
         Ok(Self {
-            pipe: tools.monitor(p, track)?,
+            pipe,
             sink,
             _device: device,
         })
@@ -63,7 +77,13 @@ impl Audio {
     }
 }
 impl Session {
-    fn start(p: Project, start: u64, play: bool, track: Option<usize>, ctx: egui::Context) -> Self {
+    fn start(
+        p: Project,
+        start: u64,
+        play: bool,
+        audio_mode: MonitorAudio,
+        ctx: egui::Context,
+    ) -> Self {
         let (cancel, stop) = mpsc::channel();
         let (tx, images) = mpsc::sync_channel(2);
         thread::spawn(move || {
@@ -77,11 +97,15 @@ impl Session {
                 };
                 let video = tools.preview(&sequence, !play)?;
                 let mut audio = None;
-                if play
-                    && let Some(index) = track
-                    && sequence.clips.iter().any(|c| c.audio.len() > index)
-                {
-                    let a = Audio::open(&tools, &sequence, index)?;
+                let audio_available = match audio_mode {
+                    MonitorAudio::Mute => false,
+                    MonitorAudio::Mix => sequence.clips.iter().any(|c| !c.audio.is_empty()),
+                    MonitorAudio::Stream(index) => {
+                        sequence.clips.iter().any(|c| c.audio.len() > index)
+                    }
+                };
+                if play && audio_available {
+                    let a = Audio::open(&tools, &sequence, audio_mode)?;
                     for _ in 0..3 {
                         a.append(&stop)?;
                     }
@@ -144,7 +168,7 @@ impl Session {
 #[derive(Default)]
 pub struct Monitor {
     pub position: u64,
-    pub track: Option<usize>,
+    pub audio: MonitorAudio,
     playing: bool,
     session: Option<Session>,
     texture: Option<egui::TextureHandle>,
@@ -189,7 +213,7 @@ impl Monitor {
                     p.clone(),
                     self.position,
                     self.playing,
-                    self.track,
+                    self.audio,
                     ctx.clone(),
                 ));
             } else {
@@ -380,32 +404,38 @@ impl Monitor {
                 .map(|c| c.audio.len())
                 .max()
                 .unwrap_or_default();
-            if self.track.is_some_and(|t| t >= count) {
-                self.track = None;
+            if matches!(self.audio, MonitorAudio::Stream(track) if track >= count) {
+                self.audio = MonitorAudio::Mute;
             }
             if count > 0 {
-                let old = self.track;
+                let old = self.audio;
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     egui::ComboBox::from_id_salt("sound")
-                        .width(75.)
-                        .selected_text(
-                            self.track
-                                .map_or("음소거".into(), |i| format!("오디오 {}", i + 1)),
-                        )
+                        .width(88.)
+                        .selected_text(match self.audio {
+                            MonitorAudio::Mute => "음소거".into(),
+                            MonitorAudio::Mix => "전체 믹스".into(),
+                            MonitorAudio::Stream(track) => format!("오디오 {}", track + 1),
+                        })
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.track, None, "음소거");
+                            ui.selectable_value(&mut self.audio, MonitorAudio::Mute, "음소거");
+                            ui.selectable_value(&mut self.audio, MonitorAudio::Mix, "전체 믹스");
                             for i in 0..count {
                                 if let Some(name) = p.clips.iter().find_map(|c| c.audio.get(i)) {
                                     ui.selectable_value(
-                                        &mut self.track,
-                                        Some(i),
+                                        &mut self.audio,
+                                        MonitorAudio::Stream(i),
                                         format!("{}  {name}", i + 1),
                                     );
                                 }
                             }
-                        });
+                        })
+                        .response
+                        .on_hover_text(
+                            "전체 믹스는 Mute/Solo를 적용한 스트림을 합칩니다. OBS 전체 믹스와 개별 스트림을 함께 켜면 소리가 중복될 수 있습니다.",
+                        );
                 });
-                if old != self.track && self.playing {
+                if old != self.audio && self.playing {
                     self.session = None;
                     self.request = Some(Instant::now());
                 }

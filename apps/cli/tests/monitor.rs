@@ -1,6 +1,5 @@
 use anyhow::{Result, ensure};
-use opencuts_core::{AudioEdit, AudioTrackState};
-use opencuts_core::{Command, Project};
+use opencuts_core::{AudioEdit, AudioTrackState, Command, Project};
 use opencuts_media::{
     Tools,
     preview::{Pipe, SIZE, timestamp},
@@ -21,6 +20,81 @@ fn receive(pipe: Pipe) -> Result<Vec<Vec<u8>>> {
 fn monitor_clock() {
     assert_eq!(timestamp(30), 1_000_000_000);
     assert_eq!(timestamp(1_080_000), 36_000_000_000_000);
+}
+
+#[test]
+#[ignore = "Requires installed FFmpeg tools"]
+fn monitor_mix_combines_streams_and_obeys_bus_controls() -> Result<()> {
+    let tools = Tools::discover()?;
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("two-tones.mkv");
+    let created = Process::new(tools.0.join("ffmpeg"))
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=660:sample_rate=48000:duration=1",
+            "-map",
+            "0:a",
+            "-map",
+            "1:a",
+            "-c:a",
+            "pcm_s16le",
+        ])
+        .arg(&source)
+        .status()?;
+    ensure!(created.success(), "Cannot create two-tone fixture");
+    let clip = tools.probe(&source)?;
+    assert_eq!(clip.audio.len(), 2);
+    let project = Project::default().apply(Command::Append(clip))?;
+    let first = receive(tools.monitor(&project, 0)?)?.concat();
+    let second = receive(tools.monitor(&project, 1)?)?.concat();
+    let mixed = receive(tools.monitor_mix(&project)?)?.concat();
+    assert_eq!(first.len(), 48_000 * 4);
+    assert_eq!(second.len(), first.len());
+    assert_eq!(mixed.len(), first.len());
+    let samples = |pcm: &[u8]| {
+        pcm.chunks_exact(2)
+            .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+            .collect::<Vec<_>>()
+    };
+    let a = samples(&first);
+    let b = samples(&second);
+    let sum = samples(&mixed);
+    let max_error = a
+        .iter()
+        .zip(&b)
+        .zip(&sum)
+        .map(|((a, b), actual)| (i32::from(*a) + i32::from(*b) - i32::from(*actual)).abs())
+        .max()
+        .unwrap_or_default();
+    assert!(
+        max_error <= 20,
+        "Monitor mix differs by {max_error} PCM units"
+    );
+    let muted = project.apply(Command::SetAudioTrackState {
+        track: 0,
+        state: AudioTrackState {
+            mute: true,
+            solo: false,
+        },
+    })?;
+    assert_eq!(receive(tools.monitor_mix(&muted)?)?.concat(), second);
+    let solo = project.apply(Command::SetAudioTrackState {
+        track: 0,
+        state: AudioTrackState {
+            mute: false,
+            solo: true,
+        },
+    })?;
+    assert_eq!(receive(tools.monitor_mix(&solo)?)?.concat(), first);
+    Ok(())
 }
 #[test]
 #[ignore = "Uses private FFmpeg installation"]
