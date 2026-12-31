@@ -14,7 +14,7 @@ CapCut 공식 가이드의 같은 편집기 화면을 왼쪽에 두고, OpenCuts
 
 ## 다음 비교 기준
 
-- CapCut PC의 공개 단축키표에는 Ctrl+A 전체 선택, Ctrl+D 복제, Ctrl+Shift+D 간격을 닫는 삭제, Ctrl+Shift+B 전체 트랙 분할, Shift+←/→ 5프레임 이동, M 음소거와 R 90도 회전이 나온다. OpenCuts는 Ctrl+A·Ctrl/Shift 클릭, 묶음 이동·복제·삭제, 트랙별 간격 닫는 삭제, 선택 클립과 전체 트랙 분할, 5프레임 이동, 선택 묶음 음소거와 회전, Ctrl+X/C/V 편집기 내부 복사/붙여넣기를 연결했다. Q/W 리플 트림은 아직 구현하지 않았다. [겹친 트랙 분할 전 화면](split-all.png)에서 선택 상태와 재생 헤드 위치를 확인할 수 있다. 참고: [CapCut Desktop Tutorial 단축키 표](https://www.capcut.com/resource/capcut-desktop-tutorial#keyboard-shortcuts-cheat-sheet).
+- CapCut PC의 공개 단축키표에는 Ctrl+A 전체 선택, Ctrl+D 복제, Ctrl+Shift+D 간격을 닫는 삭제, Ctrl+Shift+B 전체 트랙 분할, Q/W 리플 트림, Shift+←/→ 5프레임 이동, M 음소거와 R 90도 회전이 나온다. OpenCuts는 Ctrl+A·Ctrl/Shift 클릭, 묶음 이동·복제·삭제, 트랙별 간격 닫는 삭제, 선택 클립과 전체 트랙 분할, Q/W 리플 트림, 5프레임 이동, 선택 묶음 음소거와 회전, Ctrl+X/C/V 편집기 내부 복사/붙여넣기를 연결했다. 롤링·슬립·슬라이드 편집 도구는 아직 구현하지 않았다. [겹친 트랙 분할 전 화면](split-all.png)에서 선택 상태와 재생 헤드 위치를 확인할 수 있다. 참고: [CapCut Desktop Tutorial 단축키 표](https://www.capcut.com/resource/capcut-desktop-tutorial#keyboard-shortcuts-cheat-sheet).
 - 미디어함에 종류별 필터·정렬 동선을 실제 기능으로 추가한다.
 - 리플/롤/슬립 도구, 오디오 파형의 위치 간격, 같은 레인에서 겹치는 클립의 편집 규칙을 추가해 CapCut과 조작 동선을 프레임 단위로 비교한다.
 - 미리보기와 속성 패널의 실제 조작을 프레임 단위로 확인하고, 세부 디자인은 OpenCuts 고유 형태로 유지한다.

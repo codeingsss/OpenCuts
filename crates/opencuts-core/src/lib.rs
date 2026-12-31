@@ -156,6 +156,12 @@ pub enum Command {
     SplitAllAt {
         at: u64,
     },
+    /// Trim before or after an absolute timeline timestamp, closing the gap on its track.
+    RippleTrim {
+        index: usize,
+        at: u64,
+        trim_before: bool,
+    },
 }
 
 impl Project {
@@ -579,6 +585,51 @@ impl Project {
                     clips.insert(index + 1, right);
                 }
             }
+            Command::RippleTrim {
+                index,
+                at,
+                trim_before,
+            } => {
+                let clip = clips
+                    .get(index)
+                    .ok_or_else(|| anyhow::anyhow!("Missing clip"))?;
+                let position = positions[index];
+                let end = position + (clip.end - clip.start);
+                ensure!(
+                    position < at && at < end,
+                    "Playhead must be inside the clip"
+                );
+                let track = clip.track;
+                for (other_index, other) in clips.iter().enumerate() {
+                    if other_index == index || other.track != track {
+                        continue;
+                    }
+                    let other_start = positions[other_index];
+                    let other_end = other_start + (other.end - other.start);
+                    ensure!(
+                        other_end <= position || other_start >= end,
+                        "Ripple trim crosses another clip on the same track"
+                    );
+                }
+                for (other_index, other) in clips.iter_mut().enumerate() {
+                    if other.track == track && other.timeline_start.is_none() {
+                        other.timeline_start = Some(positions[other_index]);
+                    }
+                }
+                let amount = if trim_before { at - position } else { end - at };
+                let clip = &mut clips[index];
+                if trim_before {
+                    clip.start += amount;
+                } else {
+                    clip.end -= amount;
+                }
+                for (other_index, other) in clips.iter_mut().enumerate() {
+                    if other_index != index && other.track == track && positions[other_index] >= end
+                    {
+                        other.timeline_start = Some(positions[other_index] - amount);
+                    }
+                }
+            }
         }
         next.validate()?;
         Ok(next)
@@ -951,6 +1002,72 @@ mod tests {
         );
         assert_eq!(split.duration(), p.duration());
         assert!(p.apply(Command::SplitAllAt { at: 0 }).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn ripple_trim_uses_source_time_and_shifts_only_following_lane_clips() -> Result<()> {
+        let make = |track, timeline_start, length| Clip {
+            timeline_start: Some(timeline_start),
+            track,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable path"),
+            start: 0,
+            end: length,
+            duration: length,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        let p = Project::default()
+            .apply(Command::Append(make(0, 2_000_000_000, 3_000_000_000)))?
+            .apply(Command::Append(make(0, 7_000_000_000, 2_000_000_000)))?
+            .apply(Command::Append(make(1, 7_000_000_000, 1_000_000_000)))?;
+        let left = p.apply(Command::RippleTrim {
+            index: 0,
+            at: 3_000_000_000,
+            trim_before: true,
+        })?;
+        assert_eq!(
+            (left.clips[0].start, left.clips[0].end),
+            (1_000_000_000, 3_000_000_000)
+        );
+        assert_eq!(
+            left.clip_starts(),
+            [2_000_000_000, 6_000_000_000, 7_000_000_000]
+        );
+        let right = p.apply(Command::RippleTrim {
+            index: 0,
+            at: 3_000_000_000,
+            trim_before: false,
+        })?;
+        assert_eq!(
+            (right.clips[0].start, right.clips[0].end),
+            (0, 1_000_000_000)
+        );
+        assert_eq!(
+            right.clip_starts(),
+            [2_000_000_000, 5_000_000_000, 7_000_000_000]
+        );
+        assert!(
+            p.apply(Command::RippleTrim {
+                index: 0,
+                at: 2_000_000_000,
+                trim_before: true
+            })
+            .is_err()
+        );
+        let overlapping = p.apply(Command::Append(make(0, 3_000_000_000, 1_000_000_000)))?;
+        assert!(
+            overlapping
+                .apply(Command::RippleTrim {
+                    index: 0,
+                    at: 3_000_000_000,
+                    trim_before: true
+                })
+                .is_err()
+        );
         Ok(())
     }
 }

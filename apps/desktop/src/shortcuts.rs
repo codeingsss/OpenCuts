@@ -13,6 +13,8 @@ pub enum Action {
     Redo,
     Split,
     SplitAll,
+    RippleTrimLeft,
+    RippleTrimRight,
     Duplicate,
     Delete,
     PlayPause,
@@ -38,7 +40,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 32] = [
         Self::Save,
         Self::Open,
         Self::Import,
@@ -47,6 +49,8 @@ impl Action {
         Self::Redo,
         Self::Split,
         Self::SplitAll,
+        Self::RippleTrimLeft,
+        Self::RippleTrimRight,
         Self::Duplicate,
         Self::Delete,
         Self::PlayPause,
@@ -81,6 +85,8 @@ impl Action {
             Self::Redo => "다시 실행",
             Self::Split => "재생 헤드에서 분할",
             Self::SplitAll => "재생 헤드에서 모든 트랙 분할",
+            Self::RippleTrimLeft => "재생 헤드 왼쪽 리플 트림",
+            Self::RippleTrimRight => "재생 헤드 오른쪽 리플 트림",
             Self::Duplicate => "선택 클립 복제",
             Self::Delete => "선택 클립 삭제",
             Self::PlayPause => "재생 / 일시 정지",
@@ -187,6 +193,8 @@ impl Default for Shortcuts {
                 (Undo, Binding::new("Z", true)),
                 (Redo, Binding::new("Y", true)),
                 (Split, Binding::new("B", true)),
+                (RippleTrimLeft, Binding::new("Q", false)),
+                (RippleTrimRight, Binding::new("W", false)),
                 (
                     SplitAll,
                     Binding {

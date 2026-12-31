@@ -545,6 +545,15 @@ impl Editor {
             self.selected = self.selection.last().copied().unwrap_or(0);
         }
     }
+    fn ripple_trim(&mut self, trim_before: bool) {
+        if let Some((index, _)) = self.split_target() {
+            self.edit(Command::RippleTrim {
+                index,
+                at: self.monitor.position,
+                trim_before,
+            });
+        }
+    }
     fn remove_selected(&mut self) {
         if self.selection.is_empty() {
             return;
@@ -690,6 +699,21 @@ impl Editor {
             ) || cut_all && keys && ui.input(|i| self.shortcuts.matches(Action::SplitAll, i))
             {
                 self.split_all();
+            }
+            for (label, action, trim_before) in [
+                ("Q", Action::RippleTrimLeft, true),
+                ("W", Action::RippleTrimRight, false),
+            ] {
+                let clicked = ui
+                    .add_enabled(cut, Button::new(label).min_size(vec2(25., 25.)))
+                    .on_hover_text(format!(
+                        "리플 트림   {}",
+                        self.shortcuts.binding(action).display()
+                    ))
+                    .clicked();
+                if clicked || cut && keys && ui.input(|i| self.shortcuts.matches(action, i)) {
+                    self.ripple_trim(trim_before);
+                }
             }
             let i = self.selected;
             if symbol(
