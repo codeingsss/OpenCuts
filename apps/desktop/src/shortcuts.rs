@@ -44,10 +44,11 @@ pub enum Action {
     ShortcutSettings,
     RenderQueue,
     ToggleRollTool,
+    ToggleSlipTool,
 }
 
 impl Action {
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 40] = [
         Self::NewProject,
         Self::Save,
         Self::SaveCopy,
@@ -87,6 +88,7 @@ impl Action {
         Self::ShortcutSettings,
         Self::RenderQueue,
         Self::ToggleRollTool,
+        Self::ToggleSlipTool,
     ];
 
     pub fn label(self) -> &'static str {
@@ -130,6 +132,7 @@ impl Action {
             Self::ShortcutSettings => "단축키 설정 열기",
             Self::RenderQueue => "렌더 대기열 표시/숨기기",
             Self::ToggleRollTool => "롤링 편집 도구 전환",
+            Self::ToggleSlipTool => "슬립 편집 도구 전환",
         }
     }
 }
@@ -294,6 +297,7 @@ impl Default for Shortcuts {
                 ),
                 (RenderQueue, Binding::new("J", true)),
                 (ToggleRollTool, Binding::new("T", false)),
+                (ToggleSlipTool, Binding::new("S", false)),
             ]),
             capturing: None,
             error: String::new(),
@@ -485,6 +489,7 @@ mod tests {
         );
         assert_eq!(shortcuts.binding(Action::PlayPause).display(), "Space");
         assert_eq!(shortcuts.binding(Action::ToggleRollTool).display(), "T");
+        assert_eq!(shortcuts.binding(Action::ToggleSlipTool).display(), "S");
         assert_eq!(parse_key("ArrowRight"), Some(Key::ArrowRight));
         assert_eq!(parse_key("F12"), Some(Key::F12));
         assert_eq!(parse_key("NotAKey"), None);

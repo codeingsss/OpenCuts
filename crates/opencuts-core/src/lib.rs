@@ -170,6 +170,12 @@ pub enum Command {
         right: usize,
         at: u64,
     },
+    /// Shift one clip's source window to an absolute source timestamp in
+    /// nanoseconds. Its visible length and timeline position stay fixed.
+    Slip {
+        index: usize,
+        start: u64,
+    },
 }
 
 impl Project {
@@ -695,6 +701,18 @@ impl Project {
                 clips[right].start = right_source_start as u64;
                 clips[right].timeline_start = Some(at);
             }
+            Command::Slip { index, start } => {
+                let clip = clips
+                    .get_mut(index)
+                    .ok_or_else(|| anyhow::anyhow!("Missing clip"))?;
+                let length = clip.end - clip.start;
+                let end = start
+                    .checked_add(length)
+                    .ok_or_else(|| anyhow::anyhow!("Source range overflow"))?;
+                ensure!(end <= clip.duration, "Slip exceeds available source media");
+                clip.start = start;
+                clip.end = end;
+            }
         }
         next.validate()?;
         Ok(next)
@@ -1218,6 +1236,37 @@ mod tests {
                 })
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn slipping_changes_source_without_moving_timeline_or_other_clips() -> Result<()> {
+        let make = |timeline_start, start, end, duration| Clip {
+            timeline_start,
+            track: 0,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable path"),
+            start,
+            end,
+            duration,
+            codec: "fixture".into(),
+            audio: vec!["Mic".into()],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        let project = Project::default()
+            .apply(Command::Append(make(None, 0, 3, 6)))?
+            .apply(Command::Append(make(None, 1, 3, 5)))?
+            .apply(Command::Append(make(Some(8), 0, 1, 1)))?;
+        let original_positions = project.clip_starts();
+        let slipped = project.apply(Command::Slip { index: 0, start: 2 })?;
+        assert_eq!((slipped.clips[0].start, slipped.clips[0].end), (2, 5));
+        assert_eq!(slipped.clip_starts(), original_positions);
+        assert_eq!(slipped.duration(), project.duration());
+        assert_eq!(slipped.clips[1], project.clips[1]);
+        assert_eq!(slipped.clips[0].audio, ["Mic"]);
+        assert!(project.apply(Command::Slip { index: 0, start: 4 }).is_err());
+        assert!(project.apply(Command::Slip { index: 3, start: 0 }).is_err());
         Ok(())
     }
 }

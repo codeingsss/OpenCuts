@@ -129,6 +129,90 @@ fn rolling_edit_changes_preview_at_the_new_boundary() -> Result<()> {
 }
 
 #[test]
+#[ignore = "Requires installed FFmpeg tools and a software H.264 encoder"]
+fn slipping_changes_preview_and_export_without_moving_the_clip() -> Result<()> {
+    let tools = Tools::discover()?;
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("blue-then-red.mp4");
+    ensure!(
+        Process::new(tools.0.join("ffmpeg"))
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:s=320x180:r=30:d=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=320x180:r=30:d=1",
+                "-filter_complex",
+                "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+                "-map",
+                "[v]",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&source)
+            .status()?
+            .success(),
+        "Fixture failed"
+    );
+    let mut clip = tools.probe(&source)?;
+    clip.end = 1_000_000_000;
+    let project = Project::default().apply(Command::Append(clip))?;
+    let slipped = project.apply(Command::Slip {
+        index: 0,
+        start: 900_000_000,
+    })?;
+    assert_eq!(project.clip_starts(), slipped.clip_starts());
+    assert_eq!(project.duration(), slipped.duration());
+    let saved = dir.path().join("slipped.ocproject");
+    save(&slipped, &saved)?;
+    assert_eq!(load(&saved)?, slipped);
+    let original_frames = receive(tools.preview(&project, false)?)?;
+    let slipped_frames = receive(tools.preview(&slipped, false)?)?;
+    assert_eq!(original_frames.len(), 30);
+    assert_eq!(slipped_frames.len(), 30);
+    assert!(original_frames[15][2] > 240 && original_frames[15][0] < 20);
+    assert!(slipped_frames[15][0] > 240 && slipped_frames[15][2] < 20);
+    let rendered = dir.path().join("slipped.mp4");
+    tools.render(
+        &slipped,
+        &opencuts_media::Settings {
+            width: 320,
+            height: 180,
+            ..Default::default()
+        },
+        &rendered,
+    )?;
+    let encoded = tools.probe(&rendered)?;
+    assert!(encoded.duration.abs_diff(1_000_000_000) < 40_000_000);
+    let sample = Process::new(tools.0.join("ffmpeg"))
+        .args(["-v", "error", "-ss", "0.5", "-i"])
+        .arg(&rendered)
+        .args([
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ])
+        .output()?;
+    ensure!(
+        sample.status.success() && sample.stdout.len() >= 3,
+        "Cannot sample render"
+    );
+    assert!(sample.stdout[0] > 240 && sample.stdout[2] < 20);
+    Ok(())
+}
+
+#[test]
 #[ignore = "Requires FFmpeg tools and software encoders"]
 fn render_sequence() -> Result<()> {
     let tools = Tools::discover()?;

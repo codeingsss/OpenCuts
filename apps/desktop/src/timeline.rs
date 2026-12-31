@@ -14,6 +14,7 @@ enum Drag {
     Out(usize),
     Move(usize),
     Roll { left: usize, right: usize },
+    Slip(usize),
 }
 pub struct Timeline {
     drag: Option<Drag>,
@@ -26,6 +27,7 @@ pub struct Timeline {
     tracks: usize,
     snap: bool,
     rolling: bool,
+    slipping: bool,
     fit: bool,
 }
 impl Default for Timeline {
@@ -41,6 +43,7 @@ impl Default for Timeline {
             tracks: 4,
             snap: true,
             rolling: false,
+            slipping: false,
             fit: true,
         }
     }
@@ -49,6 +52,11 @@ impl Timeline {
     #[cfg(feature = "ui-check")]
     pub(crate) fn show_rolling_for_visual_check(&mut self) {
         self.rolling = true;
+    }
+
+    #[cfg(feature = "ui-check")]
+    pub(crate) fn show_slipping_for_visual_check(&mut self) {
+        self.slipping = true;
     }
 
     fn snap_time(
@@ -127,6 +135,19 @@ impl Timeline {
             .changed();
         if !roll && keys && ui.input(|i| shortcuts.matches(Action::ToggleRollTool, i)) {
             self.rolling = !self.rolling;
+        }
+        if self.rolling {
+            self.slipping = false;
+        }
+        let slip = ui
+            .toggle_value(&mut self.slipping, "슬립")
+            .on_hover_text("클립 위치와 길이는 유지하고 원본 구간만 이동합니다.")
+            .changed();
+        if !slip && keys && ui.input(|i| shortcuts.matches(Action::ToggleSlipTool, i)) {
+            self.slipping = !self.slipping;
+        }
+        if self.slipping {
+            self.rolling = false;
         }
         if ui
             .add_enabled(self.tracks < 8, egui::Button::new("+ V"))
@@ -269,6 +290,7 @@ impl Timeline {
                                     self.selection_press = Some(hit);
                                     let modifiers = ui.input(|input| input.modifiers);
                                     if selection.contains(&hit)
+                                        && !self.slipping
                                         && !modifiers.command
                                         && !modifiers.shift
                                     {
@@ -308,6 +330,13 @@ impl Timeline {
                                         if let Some((left, right)) = pair {
                                             self.drag = Some(Drag::Roll { left, right });
                                         }
+                                    }
+                                    if self.drag.is_none()
+                                        && self.slipping
+                                        && selection.len() == 1
+                                        && selection.contains(&hit)
+                                    {
+                                        self.drag = Some(Drag::Slip(hit));
                                     }
                                     if self.drag.is_none() {
                                         for (i, c) in p.clips.iter().enumerate() {
@@ -630,7 +659,7 @@ impl Timeline {
                                 && duration > 0
                             {
                                 let slot = match drag {
-                                    Drag::In(i) | Drag::Out(i) | Drag::Move(i) => i,
+                                    Drag::In(i) | Drag::Out(i) | Drag::Move(i) | Drag::Slip(i) => i,
                                     Drag::Roll { left, .. } => left,
                                 };
                                 if let Some(c) = p.clips.get(slot) {
@@ -770,6 +799,18 @@ impl Timeline {
                                                 format!("롤   {:.3}s", at as f64 / 1e9),
                                             )
                                         }
+                                        Drag::Slip(index) => {
+                                            let length = c.end - c.start;
+                                            let start = c
+                                                .start
+                                                .saturating_add_signed(shift)
+                                                .min(c.duration - length);
+                                            (
+                                                Command::Slip { index, start },
+                                                at(pointer.x),
+                                                format!("슬립   {:.3}s", start as f64 / 1e9),
+                                            )
+                                        }
                                     };
                                     painter.vline(
                                         x(head),
@@ -804,6 +845,10 @@ impl Timeline {
                                             Command::Roll { right, at, .. } => {
                                                 starts.get(*right) == Some(at)
                                             }
+                                            Command::Slip { index, start } => p
+                                                .clips
+                                                .get(*index)
+                                                .is_some_and(|clip| clip.start == *start),
                                             _ => false,
                                         };
                                         if !unchanged {
@@ -958,6 +1003,24 @@ mod tests {
             });
         });
         assert!(lane.rolling);
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 300.))),
+            events: vec![Event::Key {
+                key: egui::Key::S,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                lane.controls(ui, &Shortcuts::default());
+            });
+        });
+        assert!(lane.slipping);
+        assert!(!lane.rolling);
     }
     #[test]
     fn seek_and_drag_trim() {
@@ -1132,6 +1195,92 @@ mod tests {
         assert_eq!(rolled.clip_starts()[1], at);
         assert_eq!(rolled.clips[0].end, at);
         assert_eq!(rolled.duration(), project.duration());
+    }
+
+    #[test]
+    fn dragging_a_clip_in_slip_mode_keeps_its_timeline_position() {
+        let ctx = egui::Context::default();
+        let mut lane = Timeline {
+            slipping: true,
+            ..Default::default()
+        };
+        let mut selected = 0;
+        let mut selection = vec![0];
+        let mut monitor = Monitor::default();
+        let bin = Bin::default();
+        let project = Project {
+            clips: vec![opencuts_core::Clip {
+                timeline_start: Some(1_000_000_000),
+                track: 0,
+                kind: MediaKind::Video,
+                path: std::env::current_exe().unwrap(),
+                start: 500_000_000,
+                end: 1_500_000_000,
+                duration: 2_500_000_000,
+                codec: "fixture".into(),
+                audio: vec![],
+                audio_edits: vec![],
+                adjust: Default::default(),
+            }],
+            ..Default::default()
+        };
+        let mut edit = None;
+        let mut frame = |events| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 300.))),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    edit = lane.draw(
+                        ui,
+                        &project,
+                        &mut selected,
+                        &mut selection,
+                        &mut monitor,
+                        &bin,
+                    );
+                });
+            })
+        };
+        let output = frame(vec![]);
+        let clip = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.fill == C::from_rgb(18, 128, 126) => {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .expect("selected clip");
+        let start = clip.center();
+        let end = start + vec2(70., 0.);
+        frame(vec![
+            Event::PointerMoved(start),
+            Event::PointerButton {
+                pos: start,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        frame(vec![Event::PointerMoved(end)]);
+        frame(vec![Event::PointerButton {
+            pos: end,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        let Some(Command::Slip { index: 0, start }) = edit else {
+            panic!("clip body drag did not slip")
+        };
+        assert!(start > 500_000_000);
+        let slipped = project.apply(Command::Slip { index: 0, start }).unwrap();
+        assert_eq!(slipped.clip_starts(), project.clip_starts());
+        assert_eq!(slipped.duration(), project.duration());
+        assert_eq!(monitor.position, 0);
     }
 
     #[test]

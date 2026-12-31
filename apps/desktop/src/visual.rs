@@ -62,6 +62,15 @@ impl Editor {
                         self.monitor.reset(2_250_000_000);
                     }
                 }
+                "slip" => {
+                    self.selected = 0;
+                    self.selection = vec![0];
+                    self.tab = 2;
+                    self.lane.show_slipping_for_visual_check();
+                    if self.monitor.position != 500_000_000 {
+                        self.monitor.reset(500_000_000);
+                    }
+                }
                 _ => {}
             }
         }
