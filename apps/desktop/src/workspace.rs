@@ -1182,6 +1182,10 @@ impl Editor {
                 Command::MoveMarker { from, to } => Some((*from, *to)),
                 _ => None,
             };
+            let moved_caption = match &cmd {
+                Command::UpdateCaption { from, caption } => Some((*from, caption.at)),
+                _ => None,
+            };
             let to = if let Command::Move { to, .. } = &cmd {
                 Some(*to)
             } else {
@@ -1197,6 +1201,16 @@ impl Editor {
                     },
                 );
                 self.marker_draft = None;
+            }
+            if let Some((from, to)) = moved_caption {
+                self.lane.selected_caption = Some(
+                    if self.project.captions.iter().any(|caption| caption.at == to) {
+                        to
+                    } else {
+                        from
+                    },
+                );
+                self.caption_draft = None;
             }
             if let Some(to) = to {
                 self.monitor

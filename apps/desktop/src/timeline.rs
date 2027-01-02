@@ -7,7 +7,7 @@ use crate::{
 use eframe::egui::{
     self, Align2, Color32 as C, FontId, Pos2, Rect, Stroke, StrokeKind, pos2, vec2,
 };
-use opencuts_core::{AudioTrackState, Command, MediaKind, Project, TrackState};
+use opencuts_core::{AudioTrackState, Caption, Command, MediaKind, Project, TrackState};
 #[derive(Clone, Copy)]
 enum Drag {
     In(usize),
@@ -24,8 +24,15 @@ enum Drag {
         right: usize,
     },
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptionDrag {
+    Move,
+    In,
+    Out,
+}
 pub struct Timeline {
     drag: Option<Drag>,
+    caption_drag: Option<(u64, CaptionDrag, f32)>,
     marquee: Option<Pos2>,
     marquee_base: Vec<usize>,
     selection_anchor: Option<usize>,
@@ -49,6 +56,7 @@ impl Default for Timeline {
     fn default() -> Self {
         Self {
             drag: None,
+            caption_drag: None,
             marquee: None,
             marquee_base: Vec::new(),
             selection_anchor: None,
@@ -220,6 +228,83 @@ impl Timeline {
             }
         }
         nearest.filter(|_| distance <= tolerance).unwrap_or(time)
+    }
+
+    fn snap_caption_time(
+        &self,
+        p: &Project,
+        starts: &[u64],
+        from: u64,
+        time: u64,
+        playhead: u64,
+    ) -> u64 {
+        if !self.snap {
+            return time;
+        }
+        let tolerance = (5e9 / self.zoom as f64).round() as u64;
+        let mut nearest = time;
+        let mut distance = tolerance.saturating_add(1);
+        let mut consider = |candidate: u64| {
+            let delta = time.abs_diff(candidate);
+            if delta < distance {
+                nearest = candidate;
+                distance = delta;
+            }
+        };
+        consider(0);
+        consider(playhead);
+        for (i, clip) in p.clips.iter().enumerate() {
+            consider(starts[i]);
+            consider(starts[i].saturating_add(clip.end - clip.start));
+        }
+        for caption in &p.captions {
+            if caption.at != from {
+                consider(caption.at);
+                consider(caption.end);
+            }
+        }
+        for marker in &p.markers {
+            consider(marker.at);
+        }
+        if distance <= tolerance { nearest } else { time }
+    }
+
+    fn dragged_caption(
+        &self,
+        p: &Project,
+        starts: &[u64],
+        caption: &Caption,
+        mode: CaptionDrag,
+        pixels: f32,
+        playhead: u64,
+    ) -> Caption {
+        let delta = (pixels as f64 * 1e9 / self.zoom as f64).round() as i128;
+        let shift =
+            |time: u64| -> u64 { (i128::from(time) + delta).clamp(0, i128::from(u64::MAX)) as u64 };
+        let mut result = caption.clone();
+        match mode {
+            CaptionDrag::Move => {
+                let length = caption.end - caption.at;
+                let candidate = shift(caption.at).min(u64::MAX - length);
+                result.at = self
+                    .snap_caption_time(p, starts, caption.at, candidate, playhead)
+                    .min(u64::MAX - length);
+                result.end = result.at + length;
+            }
+            CaptionDrag::In => {
+                let candidate = shift(caption.at).min(caption.end - 1);
+                result.at = self
+                    .snap_caption_time(p, starts, caption.at, candidate, playhead)
+                    .min(caption.end - 1);
+            }
+            CaptionDrag::Out => {
+                let candidate = shift(caption.end).max(caption.at + 1);
+                result.end = self
+                    .snap_caption_time(p, starts, caption.at, candidate, playhead)
+                    .max(caption.at + 1);
+            }
+        }
+        result
     }
     pub fn controls(&mut self, ui: &mut egui::Ui, shortcuts: &Shortcuts) {
         let keys = !ui.ctx().wants_keyboard_input();
@@ -690,12 +775,20 @@ impl Timeline {
                             }
                             if duration > 0
                                 && self.drag.is_none()
+                                && self.caption_drag.is_none()
                                 && self.marker_drag.is_none()
                                 && self.locked_drag.is_none()
                                 && !self.slide_blocked
                                 && self.marquee.is_none()
                                 && (response.clicked() || response.dragged())
                                 && let Some(pointer) = response.interact_pointer_pos()
+                                && !(caption_row
+                                    && pointer.y >= rect.top() + 30.
+                                    && pointer.y <= rect.top() + 61.
+                                    && p.captions.iter().any(|caption| {
+                                        pointer.x >= x(caption.at)
+                                            && pointer.x <= x(caption.end).max(x(caption.at) + 3.)
+                                    }))
                                 && !(pointer.y < rect.top() + video_top
                                     && p.markers
                                         .iter()
@@ -884,9 +977,68 @@ impl Timeline {
                                 if !item.intersects(viewport) {
                                     continue;
                                 }
+                                let hit = ui
+                                    .interact(
+                                        item,
+                                        egui::Id::new(("timeline-caption", caption.at)),
+                                        egui::Sense::click_and_drag(),
+                                    )
+                                    .on_hover_text("자막 선택 · 가운데 이동 · 양끝 길이 조절");
+                                if hit.clicked() || hit.drag_started() {
+                                    self.selected_caption = Some(caption.at);
+                                    self.selected_marker = None;
+                                    selection.clear();
+                                    self.selection_anchor = None;
+                                    m.seek(caption.at.min(duration.saturating_sub(1)));
+                                }
+                                if hit.drag_started() {
+                                    let press_x = ui
+                                        .input(|input| input.pointer.press_origin())
+                                        .map_or(item.center().x, |point| point.x);
+                                    let mode = if item.width() >= 24. && press_x - item.left() <= 9.
+                                    {
+                                        CaptionDrag::In
+                                    } else if item.width() >= 24. && item.right() - press_x <= 9. {
+                                        CaptionDrag::Out
+                                    } else {
+                                        CaptionDrag::Move
+                                    };
+                                    self.caption_drag = Some((caption.at, mode, 0.));
+                                }
+                                if let Some((from, _, pixels)) = &mut self.caption_drag
+                                    && *from == caption.at
+                                {
+                                    *pixels += hit.drag_delta().x;
+                                }
+                                let preview = self.caption_drag.and_then(|(from, mode, pixels)| {
+                                    (from == caption.at).then(|| {
+                                        self.dragged_caption(
+                                            p, &starts, caption, mode, pixels, m.position,
+                                        )
+                                    })
+                                });
+                                if hit.drag_stopped() {
+                                    if let Some(changed) = &preview
+                                        && (changed.at != caption.at || changed.end != caption.end)
+                                    {
+                                        action = Some(Command::UpdateCaption {
+                                            from: caption.at,
+                                            caption: changed.clone(),
+                                        });
+                                    }
+                                    self.caption_drag = None;
+                                }
+                                let paint_item = if let Some(changed) = &preview {
+                                    Rect::from_min_max(
+                                        pos2(x(changed.at), item.top()),
+                                        pos2(x(changed.end).max(x(changed.at) + 3.), item.bottom()),
+                                    )
+                                } else {
+                                    item
+                                };
                                 let active = self.selected_caption == Some(caption.at);
                                 painter.rect_filled(
-                                    item,
+                                    paint_item,
                                     4.,
                                     if active {
                                         C::from_rgb(150, 109, 50)
@@ -896,34 +1048,34 @@ impl Timeline {
                                 );
                                 if active {
                                     painter.rect_stroke(
-                                        item,
+                                        paint_item,
                                         4.,
                                         Stroke::new(2.0_f32, C::from_rgb(255, 213, 137)),
                                         StrokeKind::Inside,
                                     );
                                 }
-                                ui.painter_at(item).text(
-                                    pos2(item.left() + 6., item.center().y),
+                                if active || hit.hovered() {
+                                    painter.vline(
+                                        paint_item.left() + 6.,
+                                        paint_item.top() + 8. ..=paint_item.bottom() - 8.,
+                                        Stroke::new(1.5_f32, C::from_rgb(255, 223, 176)),
+                                    );
+                                    painter.vline(
+                                        paint_item.right() - 6.,
+                                        paint_item.top() + 8. ..=paint_item.bottom() - 8.,
+                                        Stroke::new(1.5_f32, C::from_rgb(255, 223, 176)),
+                                    );
+                                }
+                                ui.painter_at(paint_item).text(
+                                    pos2(paint_item.left() + 13., paint_item.center().y),
                                     Align2::LEFT_CENTER,
                                     caption.text.lines().next().unwrap_or_default(),
                                     FontId::proportional(12.),
                                     WHITE,
                                 );
-                                if ui
-                                    .interact(
-                                        item,
-                                        egui::Id::new(("timeline-caption", caption.at)),
-                                        egui::Sense::click(),
-                                    )
-                                    .on_hover_text("자막 선택 · 오른쪽 속성에서 편집")
-                                    .clicked()
-                                {
-                                    self.selected_caption = Some(caption.at);
-                                    self.selected_marker = None;
-                                    selection.clear();
-                                    self.selection_anchor = None;
-                                    m.seek(caption.at.min(duration.saturating_sub(1)));
-                                }
+                            }
+                            if !ui.input(|input| input.pointer.primary_down()) {
+                                self.caption_drag = None;
                             }
                             if p.clips.is_empty() && p.captions.is_empty() {
                                 painter.text(
@@ -1711,6 +1863,93 @@ mod tests {
         assert_eq!(lane.selected_caption, Some(1_000_000_000));
         assert!(selection.is_empty());
         assert_eq!(monitor.position, 1_000_000_000);
+    }
+
+    #[test]
+    fn caption_drag_commits_move_and_both_edge_trims() {
+        fn drag(start_x: f32, end_x: f32) -> (Caption, u64) {
+            let ctx = egui::Context::default();
+            let project = Project {
+                captions: vec![Caption {
+                    at: 1_000_000_000,
+                    end: 2_000_000_000,
+                    text: "테스트".into(),
+                }],
+                ..Default::default()
+            };
+            let mut lane = Timeline {
+                zoom: 100.,
+                fit: false,
+                snap: false,
+                ..Default::default()
+            };
+            let mut selected = 0;
+            let mut selection = Vec::new();
+            let mut monitor = Monitor::default();
+            let bin = Bin::default();
+            let mut frame = |events: Vec<Event>| {
+                let mut action = None;
+                let _ = ctx.run(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 500.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            action = lane.draw(
+                                ui,
+                                &project,
+                                &mut selected,
+                                &mut selection,
+                                &mut monitor,
+                                &bin,
+                            );
+                        });
+                    },
+                );
+                action
+            };
+            let start = pos2(start_x, 50.);
+            let end = pos2(end_x, 50.);
+            frame(Vec::new());
+            frame(vec![
+                Event::PointerMoved(start),
+                Event::PointerButton {
+                    pos: start,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+            frame(vec![Event::PointerMoved(end)]);
+            let action = frame(vec![Event::PointerButton {
+                pos: end,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }]);
+            let Some(Command::UpdateCaption { from, caption }) = action else {
+                panic!(
+                    "caption drag from {start_x} to {end_x} must produce one update command; drag state: {:?}",
+                    lane.caption_drag
+                );
+            };
+            let updated = project
+                .apply(Command::UpdateCaption { from, caption })
+                .expect("drag update must pass project validation");
+            let encoded = serde_json::to_vec(&updated).expect("serialize moved caption");
+            let restored: Project = serde_json::from_slice(&encoded).expect("reload moved caption");
+            (restored.captions[0].clone(), from)
+        }
+
+        let (moved, from) = drag(250., 300.);
+        assert_eq!(from, 1_000_000_000);
+        assert_eq!((moved.at, moved.end), (1_500_000_000, 2_500_000_000));
+        let (in_trim, _) = drag(208., 228.);
+        assert_eq!((in_trim.at, in_trim.end), (1_200_000_000, 2_000_000_000));
+        let (out_trim, _) = drag(297., 277.);
+        assert_eq!((out_trim.at, out_trim.end), (1_000_000_000, 1_800_000_000));
     }
 
     #[test]
