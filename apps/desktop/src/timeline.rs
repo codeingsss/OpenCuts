@@ -627,26 +627,28 @@ impl Timeline {
                                     }
                                 });
                                 if let Some(hit) = hit {
-                                    self.selection_press = Some(hit);
                                     let modifiers = ui.input(|input| input.modifiers);
-                                    if selection.contains(&hit)
-                                        && !self.slipping
-                                        && !self.sliding
-                                        && !modifiers.command
-                                        && !modifiers.shift
-                                    {
-                                        *selected = hit;
-                                    } else {
-                                        update_selection(
-                                            selected,
-                                            selection,
-                                            &mut self.selection_anchor,
-                                            hit,
-                                            modifiers,
-                                            p,
-                                            &starts,
-                                        );
+                                    if self.selection_press != Some(hit) {
+                                        if selection.contains(&hit)
+                                            && !self.slipping
+                                            && !self.sliding
+                                            && !modifiers.command
+                                            && !modifiers.shift
+                                        {
+                                            *selected = hit;
+                                        } else {
+                                            update_selection(
+                                                selected,
+                                                selection,
+                                                &mut self.selection_anchor,
+                                                hit,
+                                                modifiers,
+                                                p,
+                                                &starts,
+                                            );
+                                        }
                                     }
+                                    self.selection_press = Some(hit);
                                     self.locked_drag = selection.iter().find_map(|index| {
                                         p.clips.get(*index).and_then(|clip| {
                                             p.track_locked(clip.track).then_some(clip.track)
@@ -780,7 +782,10 @@ impl Timeline {
                                 && self.locked_drag.is_none()
                                 && !self.slide_blocked
                                 && self.marquee.is_none()
-                                && (response.clicked() || response.dragged())
+                                && (response.clicked()
+                                    || response.dragged()
+                                    || ui.input(|input| input.pointer.primary_pressed())
+                                        && response.contains_pointer())
                                 && let Some(pointer) = response.interact_pointer_pos()
                                 && !(caption_row
                                     && pointer.y >= rect.top() + 30.
@@ -819,18 +824,35 @@ impl Timeline {
                                 if let Some(index) = clip_hit {
                                     self.selected_marker = None;
                                     self.selected_caption = None;
-                                    if self.selection_press.take() != Some(index) {
+                                    let pressed = ui.input(|input| input.pointer.primary_pressed());
+                                    let modifiers = ui.input(|input| input.modifiers);
+                                    let already_selected = selection.contains(&index);
+                                    if pressed
+                                        && already_selected
+                                        && !modifiers.command
+                                        && !modifiers.shift
+                                    {
+                                        *selected = index;
+                                    } else if self.selection_press != Some(index) {
                                         update_selection(
                                             selected,
                                             selection,
                                             &mut self.selection_anchor,
                                             index,
-                                            ui.input(|input| input.modifiers),
+                                            modifiers,
                                             p,
                                             &starts,
                                         );
                                     }
-                                } else {
+                                    if pressed {
+                                        if !already_selected || modifiers.command || modifiers.shift
+                                        {
+                                            self.selection_press = Some(index);
+                                        }
+                                    } else if response.clicked() {
+                                        self.selection_press = None;
+                                    }
+                                } else if !ui.input(|input| input.pointer.primary_pressed()) {
                                     self.selected_marker = None;
                                     self.selected_caption = None;
                                     seek = Some(at(pointer.x).min(duration - 1));
@@ -2009,6 +2031,106 @@ mod tests {
         frame(pointer(true));
         frame(pointer(false));
         assert!((950_000_000..1_100_000_000).contains(&monitor.position));
+    }
+
+    #[test]
+    fn clip_selects_on_press_without_toggling_twice_or_collapsing_a_group_drag() {
+        let ctx = egui::Context::default();
+        let path = std::env::current_exe().expect("test executable");
+        let clip = |at| Clip {
+            timeline_start: Some(at),
+            track: 0,
+            kind: MediaKind::Video,
+            path: path.clone(),
+            start: 0,
+            end: 1_000_000_000,
+            duration: 1_000_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        let project = Project {
+            clips: vec![clip(0), clip(1_000_000_000)],
+            ..Default::default()
+        };
+        let mut lane = Timeline {
+            zoom: 100.,
+            fit: false,
+            ..Default::default()
+        };
+        let mut selected = 0;
+        let mut selection = vec![0];
+        let mut monitor = Monitor::default();
+        let bin = Bin::default();
+        let mut frame = |events: Vec<Event>, modifiers: Modifiers| {
+            let mut action = None;
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 500.))),
+                    modifiers,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        action = lane.draw(
+                            ui,
+                            &project,
+                            &mut selected,
+                            &mut selection,
+                            &mut monitor,
+                            &bin,
+                        );
+                    });
+                },
+            );
+            (action, selected, selection.clone(), monitor.position)
+        };
+        let pointer = |x, pressed, modifiers| {
+            let pos = pos2(x, 50.);
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers,
+                },
+            ]
+        };
+        let ctrl = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        frame(Vec::new(), Modifiers::NONE);
+        let (_, active, selected_clips, head) =
+            frame(pointer(250., true, Modifiers::NONE), Modifiers::NONE);
+        assert_eq!((active, selected_clips, head), (1, vec![1], 0));
+        let (_, _, selected_clips, _) =
+            frame(pointer(250., false, Modifiers::NONE), Modifiers::NONE);
+        assert_eq!(selected_clips, vec![1]);
+        let (_, _, selected_clips, _) = frame(pointer(150., true, ctrl), ctrl);
+        assert_eq!(selected_clips, vec![0, 1]);
+        let (_, _, selected_clips, _) = frame(pointer(150., false, ctrl), ctrl);
+        assert_eq!(selected_clips, vec![0, 1]);
+        let (_, _, selected_clips, _) =
+            frame(pointer(250., true, Modifiers::NONE), Modifiers::NONE);
+        assert_eq!(selected_clips, vec![0, 1]);
+        let (_, _, selected_clips, _) =
+            frame(pointer(250., false, Modifiers::NONE), Modifiers::NONE);
+        assert_eq!(selected_clips, vec![1]);
+        frame(pointer(150., true, ctrl), ctrl);
+        frame(pointer(150., false, ctrl), ctrl);
+        frame(pointer(250., true, Modifiers::NONE), Modifiers::NONE);
+        let (_, _, selected_clips, _) =
+            frame(vec![Event::PointerMoved(pos2(270., 50.))], Modifiers::NONE);
+        assert_eq!(selected_clips, vec![0, 1]);
+        let (action, _, selected_clips, _) =
+            frame(pointer(270., false, Modifiers::NONE), Modifiers::NONE);
+        assert!(matches!(action, Some(Command::PlaceMany(_))));
+        assert_eq!(selected_clips, vec![0, 1]);
     }
 
     #[test]
