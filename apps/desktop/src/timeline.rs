@@ -680,9 +680,6 @@ impl Timeline {
                                 {
                                     seek = Some(start);
                                 }
-                                if item.left() > viewport.right() {
-                                    break;
-                                }
                                 if !item.intersects(viewport) {
                                     continue;
                                 }
@@ -747,7 +744,7 @@ impl Timeline {
                                     MediaKind::Video => name(&c.path),
                                 };
                                 inside.text(
-                                    pos2(left + 7., top + 38.),
+                                    pos2(left + 7., row_top + 38.),
                                     Align2::LEFT_CENTER,
                                     format!("{label}   {:.2}s", (c.end - c.start) as f64 / 1e9),
                                     FontId::proportional(12.),
@@ -1505,6 +1502,61 @@ mod tests {
         );
         assert_eq!(selection, [0, 1]);
         assert_eq!(monitor.position, 750_000_000);
+    }
+
+    #[test]
+    fn later_imported_visible_clip_draws_after_an_offscreen_clip() {
+        let source = std::env::current_exe().expect("test executable");
+        let clip = |start| opencuts_core::Clip {
+            timeline_start: Some(start),
+            track: 0,
+            kind: MediaKind::Video,
+            path: source.clone(),
+            start: 0,
+            end: 500_000_000,
+            duration: 500_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Default::default(),
+        };
+        let project = Project {
+            clips: vec![clip(20_000_000_000), clip(0)],
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut lane = Timeline {
+            fit: false,
+            ..Default::default()
+        };
+        let mut selected = 0;
+        let mut selection = Vec::new();
+        let mut monitor = Monitor::default();
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 300.))),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                lane.draw(
+                    ui,
+                    &project,
+                    &mut selected,
+                    &mut selection,
+                    &mut monitor,
+                    &Bin::default(),
+                );
+            });
+        });
+        let visible = output
+            .shapes
+            .iter()
+            .filter(|shape| {
+                matches!(&shape.shape, egui::Shape::Rect(rect)
+                    if rect.fill == C::from_rgb(42, 74, 107) && rect.rect.height() > 60.)
+            })
+            .count();
+        assert_eq!(visible, 1);
     }
 
     #[test]
