@@ -24,6 +24,9 @@ pub enum Action {
     NextFrame,
     PreviousClip,
     NextClip,
+    ExtendSelectionPrevious,
+    ExtendSelectionNext,
+    ClearSelection,
     AddMarker,
     RemoveMarker,
     PreviousMarker,
@@ -59,7 +62,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 54] = [
         Self::NewProject,
         Self::Save,
         Self::SaveCopy,
@@ -79,6 +82,9 @@ impl Action {
         Self::NextFrame,
         Self::PreviousClip,
         Self::NextClip,
+        Self::ExtendSelectionPrevious,
+        Self::ExtendSelectionNext,
+        Self::ClearSelection,
         Self::AddMarker,
         Self::RemoveMarker,
         Self::PreviousMarker,
@@ -134,6 +140,9 @@ impl Action {
             Self::NextFrame => "다음 프레임",
             Self::PreviousClip => "같은 트랙 이전 클립 선택",
             Self::NextClip => "같은 트랙 다음 클립 선택",
+            Self::ExtendSelectionPrevious => "이전 클립까지 선택 확장",
+            Self::ExtendSelectionNext => "다음 클립까지 선택 확장",
+            Self::ClearSelection => "클립 선택 해제",
             Self::AddMarker => "재생 헤드에 마커 추가",
             Self::RemoveMarker => "선택한 마커 삭제",
             Self::PreviousMarker => "이전 마커로 이동",
@@ -292,6 +301,33 @@ impl Default for Shortcuts {
                         command: false,
                         shift: false,
                         alt: true,
+                    },
+                ),
+                (
+                    ExtendSelectionPrevious,
+                    Binding {
+                        key: "ArrowLeft".into(),
+                        command: true,
+                        shift: false,
+                        alt: true,
+                    },
+                ),
+                (
+                    ExtendSelectionNext,
+                    Binding {
+                        key: "ArrowRight".into(),
+                        command: true,
+                        shift: false,
+                        alt: true,
+                    },
+                ),
+                (
+                    ClearSelection,
+                    Binding {
+                        key: "A".into(),
+                        command: true,
+                        shift: true,
+                        alt: false,
                     },
                 ),
                 (AddMarker, Binding::new("M", true)),
@@ -630,6 +666,18 @@ mod tests {
         assert_eq!(
             shortcuts.binding(Action::NextClip).display(),
             "Alt+ArrowRight"
+        );
+        assert_eq!(
+            shortcuts.binding(Action::ExtendSelectionNext).display(),
+            "Ctrl+Alt+ArrowRight"
+        );
+        assert_eq!(
+            shortcuts.binding(Action::ExtendSelectionPrevious).display(),
+            "Ctrl+Alt+ArrowLeft"
+        );
+        assert_eq!(
+            shortcuts.binding(Action::ClearSelection).display(),
+            "Ctrl+Shift+A"
         );
         assert_eq!(shortcuts.binding(Action::AddMarker).display(), "Ctrl+M");
         assert_eq!(

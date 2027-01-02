@@ -1033,6 +1033,9 @@ impl Editor {
                 self.selected = *last;
             }
         }
+        if !busy && !self.shortcuts_open && self.shortcut_pressed(ctx, Action::ClearSelection) {
+            self.lane.clear_selection(&mut self.selection);
+        }
         if !busy && !self.shortcuts_open && self.shortcut_pressed(ctx, Action::AddMarker) {
             self.add_marker();
         }
@@ -1056,6 +1059,28 @@ impl Editor {
         }
         if !busy && !self.shortcuts_open && self.shortcut_pressed(ctx, Action::NextClip) {
             self.lane.select_neighbor(
+                &self.project,
+                &mut self.selected,
+                &mut self.selection,
+                self.monitor.position,
+                true,
+            );
+        }
+        if !busy
+            && !self.shortcuts_open
+            && self.shortcut_pressed(ctx, Action::ExtendSelectionPrevious)
+        {
+            self.lane.extend_to_neighbor(
+                &self.project,
+                &mut self.selected,
+                &mut self.selection,
+                self.monitor.position,
+                false,
+            );
+        }
+        if !busy && !self.shortcuts_open && self.shortcut_pressed(ctx, Action::ExtendSelectionNext)
+        {
+            self.lane.extend_to_neighbor(
                 &self.project,
                 &mut self.selected,
                 &mut self.selection,
@@ -1310,6 +1335,64 @@ mod shortcut_tests {
     use super::*;
     use eframe::egui::{Event, Key, Modifiers, Pos2, RawInput, Rect};
     use opencuts_core::{Adjust, Clip, Marker, Project};
+
+    #[test]
+    fn keyboard_selection_expands_and_clears_in_the_editor() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::default();
+        let clip = |timeline_start| Clip {
+            timeline_start: Some(timeline_start),
+            track: 0,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable"),
+            start: 0,
+            end: 1_000_000_000,
+            duration: 1_000_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        editor.project = Project {
+            clips: vec![clip(0), clip(1_000_000_000), clip(2_000_000_000)],
+            ..Default::default()
+        };
+        editor.selected = 0;
+        editor.selection = vec![0];
+        editor.monitor.position = 17;
+        let press = |editor: &mut Editor, key, shift, alt| {
+            let modifiers = Modifiers {
+                ctrl: true,
+                command: true,
+                shift,
+                alt,
+                ..Default::default()
+            };
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 900.))),
+                modifiers,
+                events: vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| editor.workspace(ctx));
+        };
+        press(&mut editor, Key::ArrowRight, false, true);
+        assert_eq!(editor.selection, [0, 1]);
+        press(&mut editor, Key::ArrowRight, false, true);
+        assert_eq!(editor.selection, [0, 1, 2]);
+        press(&mut editor, Key::ArrowLeft, false, true);
+        assert_eq!(editor.selection, [0, 1]);
+        press(&mut editor, Key::A, true, false);
+        assert!(editor.selection.is_empty());
+        assert_eq!(editor.monitor.position, 17);
+        assert!(editor.undo.is_empty());
+    }
 
     #[test]
     fn workspace_shortcuts_open_project_form_and_toggle_panels() {

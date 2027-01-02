@@ -79,6 +79,30 @@ impl Timeline {
         playhead: u64,
         forward: bool,
     ) {
+        self.select_neighbor_with_mode(project, selected, selection, playhead, forward, false);
+    }
+
+    /// Extend the keyboard selection from its anchor to the adjacent clip.
+    pub(crate) fn extend_to_neighbor(
+        &mut self,
+        project: &Project,
+        selected: &mut usize,
+        selection: &mut Vec<usize>,
+        playhead: u64,
+        forward: bool,
+    ) {
+        self.select_neighbor_with_mode(project, selected, selection, playhead, forward, true);
+    }
+
+    fn select_neighbor_with_mode(
+        &mut self,
+        project: &Project,
+        selected: &mut usize,
+        selection: &mut Vec<usize>,
+        playhead: u64,
+        forward: bool,
+        extend: bool,
+    ) {
         let starts = project.clip_starts();
         let active = selection
             .contains(selected)
@@ -118,11 +142,35 @@ impl Timeline {
                 .or_else(|| ordered.first())
         };
         if let Some(&(_, _, index)) = target {
-            *selected = index;
-            *selection = vec![index];
-            self.selection_anchor = Some(index);
+            if extend && active.is_some() {
+                if selection.len() == 1 {
+                    self.selection_anchor = Some(*selected);
+                }
+                update_selection(
+                    selected,
+                    selection,
+                    &mut self.selection_anchor,
+                    index,
+                    egui::Modifiers {
+                        shift: true,
+                        ..Default::default()
+                    },
+                    project,
+                    &starts,
+                );
+            } else {
+                *selected = index;
+                *selection = vec![index];
+                self.selection_anchor = Some(index);
+            }
             self.reveal_selection = Some(index);
         }
+    }
+
+    pub(crate) fn clear_selection(&mut self, selection: &mut Vec<usize>) {
+        selection.clear();
+        self.selection_anchor = None;
+        self.reveal_selection = None;
     }
 
     #[cfg(feature = "ui-check")]
@@ -1653,6 +1701,47 @@ mod tests {
         selection.clear();
         lane.select_neighbor(&project, &mut selected, &mut selection, 1_500_000_000, true);
         assert_eq!(selection, [0], "no active selection starts near playhead");
+    }
+
+    #[test]
+    fn keyboard_range_selection_extends_and_shrinks_without_moving_playhead() {
+        let clip = |track, timeline_start| Clip {
+            timeline_start: Some(timeline_start),
+            track,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable"),
+            start: 0,
+            end: 1_000_000_000,
+            duration: 1_000_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        let project = Project {
+            clips: vec![
+                clip(0, 2_000_000_000),
+                clip(1, 0),
+                clip(0, 0),
+                clip(0, 1_000_000_000),
+            ],
+            ..Default::default()
+        };
+        let mut lane = Timeline::default();
+        let mut selected = 2;
+        let mut selection = vec![2];
+        lane.extend_to_neighbor(&project, &mut selected, &mut selection, 7, true);
+        assert_eq!(selection, [2, 3]);
+        lane.extend_to_neighbor(&project, &mut selected, &mut selection, 7, true);
+        assert_eq!(selection, [0, 2, 3]);
+        assert_eq!(selected, 0);
+        lane.extend_to_neighbor(&project, &mut selected, &mut selection, 7, false);
+        assert_eq!(selection, [2, 3]);
+        lane.clear_selection(&mut selection);
+        assert!(selection.is_empty());
+        assert_eq!(lane.selection_anchor, None);
+        lane.extend_to_neighbor(&project, &mut selected, &mut selection, 1_500_000_000, true);
+        assert_eq!(selection, [0]);
     }
 
     #[test]

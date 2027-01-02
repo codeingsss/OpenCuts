@@ -96,6 +96,17 @@ impl Editor {
                         true,
                     );
                 }
+                "keyboardrange" if self.project.clips.len() > 1 => {
+                    self.selected = 0;
+                    self.selection = vec![0];
+                    self.lane.extend_to_neighbor(
+                        &self.project,
+                        &mut self.selected,
+                        &mut self.selection,
+                        self.monitor.position,
+                        true,
+                    );
+                }
                 "middleclip" if self.project.clips.len() > 1 => {
                     self.selected = self.project.clips.len() / 2;
                     self.selection = vec![self.selected];
