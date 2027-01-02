@@ -100,6 +100,20 @@ impl Editor {
                     self.selected = self.project.clips.len() / 2;
                     self.selection = vec![self.selected];
                 }
+                "marker" if !self.project.markers.is_empty() => {
+                    self.lane.selected_marker = self
+                        .project
+                        .markers
+                        .get(self.project.markers.len() / 2)
+                        .map(|marker| marker.at);
+                    self.selection.clear();
+                    if let Some(at) = self.lane.selected_marker {
+                        let target = at.min(self.project.duration().saturating_sub(1));
+                        if self.monitor.position != target {
+                            self.monitor.reset(target);
+                        }
+                    }
+                }
                 "splitall" => {
                     self.selected = 0;
                     self.selection = vec![0];

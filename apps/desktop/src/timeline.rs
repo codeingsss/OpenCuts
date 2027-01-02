@@ -31,6 +31,8 @@ pub struct Timeline {
     selection_anchor: Option<usize>,
     selection_press: Option<usize>,
     reveal_selection: Option<usize>,
+    pub(crate) selected_marker: Option<u64>,
+    marker_drag: Option<u64>,
     anchor: f32,
     zoom: f32,
     tracks: usize,
@@ -51,6 +53,8 @@ impl Default for Timeline {
             selection_anchor: None,
             selection_press: None,
             reveal_selection: None,
+            selected_marker: None,
+            marker_drag: None,
             anchor: 0.,
             zoom: 96.,
             tracks: 2,
@@ -261,6 +265,11 @@ impl Timeline {
         self.selection_anchor = self.selection_anchor.filter(|index| *index < p.clips.len());
         let mut action = None;
         let duration = p.duration();
+        let extent = duration.max(
+            p.markers
+                .last()
+                .map_or(0, |marker| marker.at.saturating_add(1)),
+        );
         let starts = p.clip_starts();
         let lane = ui.available_width() - 96.;
         let video_tracks = p.track_count().max(self.tracks);
@@ -274,10 +283,10 @@ impl Timeline {
         let video_top = 27.;
         let video_bottom = video_top + video_height * video_tracks as f32;
         let timeline_height = video_bottom + 5. + audio_height * audio_tracks as f32;
-        if self.fit && duration > 0 {
-            self.zoom = ((lane - 55.).max(40.) * 1e9 / duration as f32).max(0.001);
+        if self.fit && extent > 0 {
+            self.zoom = ((lane - 55.).max(40.) * 1e9 / extent as f32).max(0.001);
         }
-        let width = (duration as f64 * self.zoom as f64 / 1e9) as f32;
+        let width = (extent as f64 * self.zoom as f64 / 1e9) as f32;
         egui::ScrollArea::vertical()
             .id_salt("timeline-vertical")
             .auto_shrink([false, false])
@@ -627,11 +636,16 @@ impl Timeline {
                             }
                             if duration > 0
                                 && self.drag.is_none()
+                                && self.marker_drag.is_none()
                                 && self.locked_drag.is_none()
                                 && !self.slide_blocked
                                 && self.marquee.is_none()
                                 && (response.clicked() || response.dragged())
                                 && let Some(pointer) = response.interact_pointer_pos()
+                                && !(pointer.y < rect.top() + video_top
+                                    && p.markers
+                                        .iter()
+                                        .any(|marker| (pointer.x - x(marker.at)).abs() <= 8.))
                             {
                                 let clip_hit =
                                     p.clips.iter().enumerate().rev().find_map(|(i, clip)| {
@@ -656,6 +670,7 @@ impl Timeline {
                                             .then_some(i)
                                     });
                                 if let Some(index) = clip_hit {
+                                    self.selected_marker = None;
                                     if self.selection_press.take() != Some(index) {
                                         update_selection(
                                             selected,
@@ -668,6 +683,7 @@ impl Timeline {
                                         );
                                     }
                                 } else {
+                                    self.selected_marker = None;
                                     seek = Some(at(pointer.x).min(duration - 1));
                                     let timeline_top = rect.top() + video_top;
                                     if pointer.y >= timeline_top {
@@ -713,6 +729,85 @@ impl Timeline {
                                     );
                                 }
                                 t += tick;
+                            }
+                            for marker in &p.markers {
+                                let mx = x(marker.at);
+                                if mx < viewport.left() - 8. || mx > viewport.right() + 8. {
+                                    continue;
+                                }
+                                let area =
+                                    Rect::from_center_size(pos2(mx, top + 12.), vec2(16., 24.));
+                                let hit = ui
+                                    .interact(
+                                        area,
+                                        egui::Id::new(("timeline-marker", marker.at)),
+                                        egui::Sense::click_and_drag(),
+                                    )
+                                    .on_hover_text(format!(
+                                        "{} · {} · 드래그로 이동",
+                                        marker.label,
+                                        clock(marker.at)
+                                    ));
+                                if hit.clicked() || hit.drag_started() {
+                                    selection.clear();
+                                    self.selection_anchor = None;
+                                    self.selected_marker = Some(marker.at);
+                                    m.seek(marker.at.min(duration.saturating_sub(1)));
+                                }
+                                if hit.drag_started() {
+                                    self.marker_drag = Some(marker.at);
+                                }
+                                if self.marker_drag == Some(marker.at)
+                                    && let Some(pointer) = hit.interact_pointer_pos()
+                                {
+                                    let to = at(pointer.x);
+                                    if hit.dragged() {
+                                        painter.vline(
+                                            x(to),
+                                            rect.y_range(),
+                                            Stroke::new(2.0_f32, MINT),
+                                        );
+                                    }
+                                    if hit.drag_stopped() && to != marker.at {
+                                        action = Some(Command::MoveMarker {
+                                            from: marker.at,
+                                            to,
+                                        });
+                                    }
+                                }
+                                let ink = if self.selected_marker == Some(marker.at) {
+                                    MINT
+                                } else {
+                                    C::from_rgb(233, 186, 90)
+                                };
+                                painter.vline(
+                                    mx,
+                                    top + video_top..=rect.bottom(),
+                                    Stroke::new(1.0_f32, ink.gamma_multiply(0.65)),
+                                );
+                                painter.add(egui::Shape::convex_polygon(
+                                    vec![
+                                        pos2(mx - 6., top + 2.),
+                                        pos2(mx + 6., top + 2.),
+                                        pos2(mx + 6., top + 11.),
+                                        pos2(mx, top + 18.),
+                                        pos2(mx - 6., top + 11.),
+                                    ],
+                                    ink,
+                                    Stroke::NONE,
+                                ));
+                                if self.selected_marker == Some(marker.at) {
+                                    painter.text(
+                                        pos2(mx + 9., top + 3.),
+                                        Align2::LEFT_TOP,
+                                        &marker.label,
+                                        FontId::proportional(11.),
+                                        ink,
+                                    );
+                                }
+                            }
+                            if !ui.input(|input| input.pointer.primary_down()) {
+                                self.marker_drag = None;
                             }
                             if p.clips.is_empty() {
                                 painter.text(
@@ -1426,7 +1521,98 @@ fn update_selection(
 mod tests {
     use super::*;
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
-    use opencuts_core::{Adjust, Clip};
+    use opencuts_core::{Adjust, Clip, Marker};
+
+    #[test]
+    fn ruler_marker_click_and_drag_selects_and_moves_marker() {
+        let ctx = egui::Context::default();
+        let clip = Clip {
+            timeline_start: Some(0),
+            track: 0,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable"),
+            start: 0,
+            end: 3_000_000_000,
+            duration: 3_000_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        let project = Project {
+            clips: vec![clip],
+            markers: vec![Marker {
+                at: 1_000_000_000,
+                label: "검토".into(),
+            }],
+            ..Default::default()
+        };
+        let mut lane = Timeline {
+            zoom: 100.,
+            fit: false,
+            ..Default::default()
+        };
+        let mut selected = 0;
+        let mut selection = vec![0];
+        let mut monitor = Monitor::default();
+        let bin = Bin::default();
+        let mut frame = |events: Vec<Event>| {
+            let mut action = None;
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 500.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        action = lane.draw(
+                            ui,
+                            &project,
+                            &mut selected,
+                            &mut selection,
+                            &mut monitor,
+                            &bin,
+                        );
+                    });
+                },
+            );
+            (
+                action,
+                lane.selected_marker,
+                selection.clone(),
+                monitor.position,
+            )
+        };
+        let pointer = |x, pressed| {
+            let pos = pos2(x, 20.);
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        };
+        frame(vec![]);
+        frame(pointer(205., true));
+        let (_, marker, selection, position) = frame(pointer(205., false));
+        assert_eq!(marker, Some(1_000_000_000));
+        assert!(selection.is_empty());
+        assert_eq!(position, 1_000_000_000);
+        frame(pointer(205., true));
+        frame(vec![Event::PointerMoved(pos2(255., 20.))]);
+        let (action, _, _, _) = frame(pointer(255., false));
+        let Some(Command::MoveMarker { from, to }) = action else {
+            panic!("marker drag should emit a move command");
+        };
+        assert_eq!(from, 1_000_000_000);
+        assert!((1_400_000_000..1_600_000_000).contains(&to));
+        let moved = project.apply(Command::MoveMarker { from, to }).unwrap();
+        assert_eq!(moved.markers[0].at, to);
+    }
 
     #[test]
     fn keyboard_navigation_uses_timeline_order_on_the_active_lane() {

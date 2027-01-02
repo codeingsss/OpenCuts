@@ -52,6 +52,64 @@ impl Editor {
             self.dirty = true;
             self.autosave.changed();
             self.media.sync(&self.project);
+            self.marker_draft = None;
+            if self
+                .lane
+                .selected_marker
+                .is_some_and(|at| !self.project.markers.iter().any(|marker| marker.at == at))
+            {
+                self.lane.selected_marker = None;
+            }
+        }
+    }
+    fn add_marker(&mut self) {
+        let duration = self.project.duration();
+        if duration == 0 {
+            self.status = "마커를 넣으려면 먼저 미디어를 추가하세요.".into();
+            return;
+        }
+        let at = self.monitor.position.min(duration - 1);
+        if !self.project.markers.iter().any(|marker| marker.at == at) {
+            self.edit(Command::AddMarker {
+                at,
+                label: format!("마커 {}", self.project.markers.len() + 1),
+            });
+        }
+        if self.project.markers.iter().any(|marker| marker.at == at) {
+            self.lane.selected_marker = Some(at);
+            self.marker_draft = None;
+            self.selection.clear();
+        }
+    }
+    fn remove_selected_marker(&mut self) {
+        if let Some(at) = self.lane.selected_marker {
+            self.edit(Command::RemoveMarker { at });
+            if !self.project.markers.iter().any(|marker| marker.at == at) {
+                self.lane.selected_marker = None;
+                self.marker_draft = None;
+            }
+        }
+    }
+    fn jump_marker(&mut self, forward: bool) {
+        let anchor = self.lane.selected_marker.unwrap_or(self.monitor.position);
+        let marker = if forward {
+            self.project
+                .markers
+                .iter()
+                .find(|marker| marker.at > anchor)
+        } else {
+            self.project
+                .markers
+                .iter()
+                .rev()
+                .find(|marker| marker.at < anchor)
+        };
+        if let Some(marker) = marker {
+            self.lane.selected_marker = Some(marker.at);
+            self.marker_draft = None;
+            self.selection.clear();
+            self.monitor
+                .seek(marker.at.min(self.project.duration().saturating_sub(1)));
         }
     }
     fn top(&mut self, ui: &mut egui::Ui) {
@@ -185,6 +243,33 @@ impl Editor {
                     self.paste_clips();
                     ui.close_menu();
                 }
+                ui.separator();
+                if ui
+                    .add_enabled(
+                        ready && self.project.duration() > 0,
+                        Button::new(format!(
+                            "마커 추가   {}",
+                            self.shortcuts.binding(Action::AddMarker).display()
+                        )),
+                    )
+                    .clicked()
+                {
+                    self.add_marker();
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(
+                        ready && self.lane.selected_marker.is_some(),
+                        Button::new(format!(
+                            "선택 마커 삭제   {}",
+                            self.shortcuts.binding(Action::RemoveMarker).display()
+                        )),
+                    )
+                    .clicked()
+                {
+                    self.remove_selected_marker();
+                    ui.close_menu();
+                }
             });
             if self.pending.is_none()
                 && (ui
@@ -298,6 +383,39 @@ impl Editor {
     fn inspector(&mut self, ui: &mut egui::Ui) {
         title(ui, "속성");
         ui.separator();
+        if let Some(at) = self.lane.selected_marker {
+            if let Some(marker) = self.project.markers.iter().find(|marker| marker.at == at) {
+                let original = marker.label.clone();
+                if self.marker_draft.as_ref().map(|(time, _)| *time) != Some(at) {
+                    self.marker_draft = Some((at, original.clone()));
+                }
+                ui.heading("타임라인 마커");
+                ui.colored_label(MINT, RichText::new(clock(at)).monospace());
+                ui.add_space(8.);
+                ui.label("이름");
+                if let Some((_, draft)) = &mut self.marker_draft {
+                    ui.text_edit_singleline(draft);
+                }
+                let changed = self
+                    .marker_draft
+                    .as_ref()
+                    .is_some_and(|(_, draft)| *draft != original);
+                if ui.add_enabled(changed, Button::new("이름 저장")).clicked()
+                    && let Some((_, label)) = &self.marker_draft
+                {
+                    self.edit(Command::RenameMarker {
+                        at,
+                        label: label.clone(),
+                    });
+                }
+                if ui.button("마커 삭제").clicked() {
+                    self.remove_selected_marker();
+                }
+                return;
+            }
+            self.lane.selected_marker = None;
+            self.marker_draft = None;
+        }
         if self.selection.len() > 1 {
             ui.heading(format!("{}개 클립 선택됨", self.selection.len()));
             muted(
@@ -857,6 +975,16 @@ impl Editor {
                     self.selection.len()
                 ),
             );
+            if ui
+                .add_enabled(self.project.duration() > 0, Button::new("마커 +"))
+                .on_hover_text(format!(
+                    "재생 헤드에 마커 추가   {}",
+                    self.shortcuts.binding(Action::AddMarker).display()
+                ))
+                .clicked()
+            {
+                self.add_marker();
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.lane.controls(ui, &self.shortcuts);
             });
@@ -870,12 +998,26 @@ impl Editor {
             &mut self.monitor,
             &self.media,
         ) {
+            let moved_marker = match &cmd {
+                Command::MoveMarker { from, to } => Some((*from, *to)),
+                _ => None,
+            };
             let to = if let Command::Move { to, .. } = &cmd {
                 Some(*to)
             } else {
                 None
             };
             self.edit(cmd);
+            if let Some((from, to)) = moved_marker {
+                self.lane.selected_marker = Some(
+                    if self.project.markers.iter().any(|marker| marker.at == to) {
+                        to
+                    } else {
+                        from
+                    },
+                );
+                self.marker_draft = None;
+            }
             if let Some(to) = to {
                 self.monitor
                     .reset(self.project.clip_start(to).unwrap_or_default());
@@ -890,6 +1032,18 @@ impl Editor {
             if let Some(last) = self.selection.last() {
                 self.selected = *last;
             }
+        }
+        if !busy && !self.shortcuts_open && self.shortcut_pressed(ctx, Action::AddMarker) {
+            self.add_marker();
+        }
+        if !busy && !self.shortcuts_open && self.shortcut_pressed(ctx, Action::RemoveMarker) {
+            self.remove_selected_marker();
+        }
+        if !busy && !self.shortcuts_open && self.shortcut_pressed(ctx, Action::PreviousMarker) {
+            self.jump_marker(false);
+        }
+        if !busy && !self.shortcuts_open && self.shortcut_pressed(ctx, Action::NextMarker) {
+            self.jump_marker(true);
         }
         if !busy && !self.shortcuts_open && self.shortcut_pressed(ctx, Action::PreviousClip) {
             self.lane.select_neighbor(
@@ -1155,7 +1309,7 @@ impl Editor {
 mod shortcut_tests {
     use super::*;
     use eframe::egui::{Event, Key, Modifiers, Pos2, RawInput, Rect};
-    use opencuts_core::{Adjust, Clip, Project};
+    use opencuts_core::{Adjust, Clip, Marker, Project};
 
     #[test]
     fn workspace_shortcuts_open_project_form_and_toggle_panels() {
@@ -1293,6 +1447,171 @@ mod shortcut_tests {
         press(&mut editor, Key::ArrowLeft);
         assert_eq!(editor.selection, [1]);
         assert_eq!(editor.undo.len(), 0);
+    }
+
+    #[test]
+    fn marker_shortcuts_save_reopen_and_undo() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::default();
+        editor.home.active = true;
+        editor.project.clips.push(Clip {
+            timeline_start: Some(0),
+            track: 0,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable"),
+            start: 0,
+            end: 3_000_000_000,
+            duration: 3_000_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        });
+        editor.selection = vec![0];
+        let press = |editor: &mut Editor, key, ctrl, shift, alt| {
+            let modifiers = Modifiers {
+                ctrl,
+                command: ctrl,
+                shift,
+                alt,
+                ..Default::default()
+            };
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 900.))),
+                modifiers,
+                events: vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| editor.workspace(ctx));
+        };
+        editor.monitor.seek(1_000_000_000);
+        press(&mut editor, Key::M, true, false, false);
+        assert_eq!(editor.project.markers[0].at, 1_000_000_000);
+        assert_eq!(editor.lane.selected_marker, Some(1_000_000_000));
+        assert!(editor.selection.is_empty());
+        editor.monitor.seek(2_000_000_000);
+        press(&mut editor, Key::M, true, false, false);
+        assert_eq!(editor.project.markers.len(), 2);
+        press(&mut editor, Key::ArrowLeft, false, true, true);
+        assert_eq!(editor.lane.selected_marker, Some(1_000_000_000));
+        assert_eq!(editor.monitor.position, 1_000_000_000);
+        press(&mut editor, Key::ArrowRight, false, true, true);
+        assert_eq!(editor.lane.selected_marker, Some(2_000_000_000));
+        let folder = tempfile::tempdir().expect("temporary project folder");
+        let path = folder.path().join("markers.ocproject");
+        save(&editor.project, &path).expect("save project");
+        let reopened = opencuts_project::load(&path).expect("reopen project");
+        assert_eq!(reopened.markers, editor.project.markers);
+        press(&mut editor, Key::M, true, true, false);
+        assert_eq!(editor.project.markers.len(), 1);
+        editor.history(false);
+        assert_eq!(editor.project.markers.len(), 2);
+        assert_eq!(editor.undo.len(), 2);
+    }
+
+    #[test]
+    fn marker_inspector_save_button_renames_project_marker() {
+        let ctx = egui::Context::default();
+        crate::skin::apply(&ctx);
+        let mut editor = Editor::default();
+        editor.home.active = true;
+        editor.project.markers = vec![Marker {
+            at: 1_000_000_000,
+            label: "기존 이름".into(),
+        }];
+        editor.lane.selected_marker = Some(1_000_000_000);
+        editor.marker_draft = Some((1_000_000_000, "새 이름".into()));
+        let mut frame = |events| {
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 900.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| editor.workspace(ctx),
+            );
+        };
+        let pos = Pos2::new(1073., 221.);
+        frame(vec![]);
+        frame(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        frame(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        assert_eq!(editor.project.markers[0].label, "새 이름");
+        assert_eq!(editor.undo.len(), 1);
+    }
+
+    #[test]
+    fn marker_toolbar_button_adds_a_real_project_marker() {
+        let ctx = egui::Context::default();
+        crate::skin::apply(&ctx);
+        let mut editor = Editor::default();
+        editor.home.active = true;
+        editor.project.clips.push(Clip {
+            timeline_start: Some(0),
+            track: 0,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable"),
+            start: 0,
+            end: 3_000_000_000,
+            duration: 3_000_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        });
+        let mut frame = |events| {
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 900.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| editor.workspace(ctx),
+            );
+        };
+        let pos = Pos2::new(570., 496.);
+        frame(vec![]);
+        frame(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        frame(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        assert_eq!(editor.project.markers.len(), 1);
+        assert_eq!(editor.undo.len(), 1);
     }
 }
 fn ui_take_import(ctx: &egui::Context) -> bool {

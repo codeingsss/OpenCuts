@@ -1,5 +1,7 @@
 //! Nonlinear timeline project model. All time values are nanoseconds.
+mod markers;
 use anyhow::{Result, ensure};
+pub use markers::Marker;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -80,6 +82,9 @@ pub struct AudioEdit {
 pub struct Project {
     pub version: u32,
     pub clips: Vec<Clip>,
+    /// Sequence markers in strictly increasing timeline nanoseconds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
     /// Video lane controls. Old projects default every lane to visible and unlocked.
     #[serde(default, skip_serializing_if = "all_tracks_default")]
     pub tracks: [TrackState; 8],
@@ -121,6 +126,7 @@ impl Default for Project {
         Self {
             version: 1,
             clips: vec![],
+            markers: vec![],
             tracks: [TrackState::default(); 8],
             audio_tracks: vec![],
         }
@@ -131,6 +137,25 @@ impl Default for Project {
 #[derive(Serialize, Deserialize, Debug)]
 pub enum Command {
     Append(Clip),
+    /// Add a named marker at an absolute timeline time in nanoseconds.
+    AddMarker {
+        at: u64,
+        label: String,
+    },
+    /// Move a marker without changing clips or export duration.
+    MoveMarker {
+        from: u64,
+        to: u64,
+    },
+    /// Change the marker label at a timeline time in nanoseconds.
+    RenameMarker {
+        at: u64,
+        label: String,
+    },
+    /// Remove the marker at a timeline time in nanoseconds.
+    RemoveMarker {
+        at: u64,
+    },
     Remove(usize),
     /// Remove a set of clips in one undoable edit.
     RemoveMany(Vec<usize>),
@@ -238,6 +263,7 @@ impl Project {
     /// Reject unsupported versions, invalid intervals and duration overflow.
     pub fn validate(&self) -> Result<()> {
         ensure!(self.version == 1, "Unsupported project version");
+        markers::validate(&self.markers)?;
         let mut totals = HashMap::<u8, u64>::new();
         for c in &self.clips {
             ensure!(
@@ -357,6 +383,7 @@ impl Project {
         let mut result = Project {
             tracks: self.tracks,
             audio_tracks: self.audio_tracks.clone(),
+            markers: markers::interval(&self.markers, start, end),
             ..Default::default()
         };
         let starts = self.clip_starts();
@@ -385,6 +412,18 @@ impl Project {
         let positions = self.clip_starts();
         let clips = &mut next.clips;
         match cmd {
+            Command::AddMarker { at, label } => {
+                markers::add(&mut next.markers, at, label)?;
+            }
+            Command::MoveMarker { from, to } => {
+                markers::move_to(&mut next.markers, from, to)?;
+            }
+            Command::RenameMarker { at, label } => {
+                markers::rename(&mut next.markers, at, label)?;
+            }
+            Command::RemoveMarker { at } => {
+                markers::remove(&mut next.markers, at)?;
+            }
             Command::AudioAdjust {
                 index,
                 track,
@@ -1717,6 +1756,94 @@ mod tests {
         assert_eq!(interval.audio_tracks, soloed.audio_tracks);
         let restored: Project = serde_json::from_slice(&serde_json::to_vec(&soloed)?)?;
         assert_eq!(restored, soloed);
+        Ok(())
+    }
+
+    #[test]
+    fn markers_edit_round_trip_and_legacy_projects() -> Result<()> {
+        let legacy: Project = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "clips": []
+        }))?;
+        legacy.validate()?;
+        assert!(legacy.markers.is_empty());
+        assert!(serde_json::to_value(&legacy)?.get("markers").is_none());
+        let clip = Clip {
+            timeline_start: Some(0),
+            track: 0,
+            kind: MediaKind::Video,
+            path: std::env::current_exe()?,
+            start: 0,
+            end: 3_000_000_000,
+            duration: 3_000_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        let project = legacy
+            .apply(Command::Append(clip))?
+            .apply(Command::AddMarker {
+                at: 2_000_000_000,
+                label: "끝 검토".into(),
+            })?
+            .apply(Command::AddMarker {
+                at: 500_000_000,
+                label: "시작".into(),
+            })?;
+        assert_eq!(project.markers[0].at, 500_000_000);
+        assert_eq!(project.markers[1].at, 2_000_000_000);
+        assert_eq!(project.duration(), 3_000_000_000);
+        assert!(
+            project
+                .apply(Command::AddMarker {
+                    at: 500_000_000,
+                    label: "중복".into()
+                })
+                .is_err()
+        );
+        assert!(
+            project
+                .apply(Command::RenameMarker {
+                    at: 500_000_000,
+                    label: " 줄바꿈\n".into()
+                })
+                .is_err()
+        );
+        assert!(
+            project
+                .apply(Command::MoveMarker {
+                    from: 500_000_000,
+                    to: 2_000_000_000,
+                })
+                .is_err()
+        );
+        let moved = project
+            .apply(Command::MoveMarker {
+                from: 2_000_000_000,
+                to: 1_500_000_000,
+            })?
+            .apply(Command::RenameMarker {
+                at: 1_500_000_000,
+                label: "중간 검토".into(),
+            })?;
+        let slice = moved.interval(1_000_000_000, 2_000_000_000)?;
+        assert_eq!(
+            slice.markers,
+            vec![Marker {
+                at: 500_000_000,
+                label: "중간 검토".into()
+            }]
+        );
+        let restored: Project = serde_json::from_slice(&serde_json::to_vec(&moved)?)?;
+        assert_eq!(restored, moved);
+        assert_eq!(
+            moved
+                .apply(Command::RemoveMarker { at: 500_000_000 })?
+                .markers
+                .len(),
+            1
+        );
         Ok(())
     }
 }

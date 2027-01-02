@@ -14,6 +14,7 @@ rodio 0.20.1은 MIT 또는 Apache-2.0이며 기본 디코더 기능을 끄고 �
 ## .ocproject v1
 
 JSON 루트는 version(1)과 clips 배열이다. 각 항목의 path는 절대 경로, start와 end는 원본 기준 나노초, duration은 컨테이너 전체 나노초다. track은 V1–V8, 선택적 timeline_start는 시퀀스 절대 시작 나노초를 뜻한다. 빠진 timeline_start는 해당 레인의 이전 편집 뒤에 배치한다.
+선택적 `markers` 배열은 `{ "at": 정수 나노초, "label": 문자열 }` 항목을 시각 오름차순으로 기록한다. 같은 시각의 마커는 중복할 수 없고, 이름은 앞뒤 공백 없이 인쇄 가능한 1–80자다. 기존 v1 파일에서 필드가 없으면 빈 배열로 읽으며, 빈 배열은 저장 시 생략한다. 마커는 클립과 독립된 시퀀스 위치라 영상 출력 길이에 영향을 주지 않는다. 구간 프로젝트를 만들면 해당 구간 안의 마커만 포함하고 구간 시작 기준으로 시각을 옮긴다. 미디어 길이 뒤의 마커도 보존하고 타임라인에 표시하지만 재생 위치는 미디어 끝으로 제한한다. `AddMarker`, `MoveMarker`, `RenameMarker`, `RemoveMarker`는 UI와 CLI가 공유하는 검증된 명령이다.
 codec은 비디오 코덱 이름이고 audio는 원본 순서의 트랙 이름 배열이다. audio_edits는 오디오 스트림별 이득, 음소거, 팬 설정을 기록한다. 필드가 없는 v1 프로젝트는 기본값으로 연다.
 명령은 Append(Clip), Remove(index), Trim(index,start,end), Split(index,at), AssignTrack(index,track), Place(index,track,start)이다. 인덱스는 0부터 시작한다.
 선택 필드 adjust는 scale(크기 %), x와 y(캔버스 대비 %), rotation(도), flip(수평 반전), gain_db(전체 클립 오디오 이득), mute(전체 음소거)를 기록한다. audio_edits는 스트림별 게인, 음소거, 팬이다. 이전 파일은 원본 크기와 0 dB 및 팬 중앙으로 열린다. Command::Adjust, AudioAdjust, Move, Duplicate, Relink를 CLI와 UI에서 사용한다.

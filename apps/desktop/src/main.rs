@@ -68,6 +68,7 @@ struct Editor {
     jobs_open: bool,
     shortcuts: shortcuts::Shortcuts,
     shortcuts_open: bool,
+    marker_draft: Option<(u64, String)>,
 }
 
 impl Editor {
@@ -123,6 +124,7 @@ impl Editor {
                 self.tab = 0;
                 self.focus_mode = false;
                 self.lane = Default::default();
+                self.marker_draft = None;
                 self.media = bin::Bin::default();
                 self.project = project;
                 self.monitor.reset(0);

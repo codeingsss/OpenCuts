@@ -24,6 +24,10 @@ pub enum Action {
     NextFrame,
     PreviousClip,
     NextClip,
+    AddMarker,
+    RemoveMarker,
+    PreviousMarker,
+    NextMarker,
     FocusPreview,
     Escape,
     TimelineStart,
@@ -55,7 +59,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 51] = [
         Self::NewProject,
         Self::Save,
         Self::SaveCopy,
@@ -75,6 +79,10 @@ impl Action {
         Self::NextFrame,
         Self::PreviousClip,
         Self::NextClip,
+        Self::AddMarker,
+        Self::RemoveMarker,
+        Self::PreviousMarker,
+        Self::NextMarker,
         Self::FocusPreview,
         Self::Escape,
         Self::TimelineStart,
@@ -126,6 +134,10 @@ impl Action {
             Self::NextFrame => "다음 프레임",
             Self::PreviousClip => "같은 트랙 이전 클립 선택",
             Self::NextClip => "같은 트랙 다음 클립 선택",
+            Self::AddMarker => "재생 헤드에 마커 추가",
+            Self::RemoveMarker => "선택한 마커 삭제",
+            Self::PreviousMarker => "이전 마커로 이동",
+            Self::NextMarker => "다음 마커로 이동",
             Self::FocusPreview => "미리보기 집중",
             Self::Escape => "집중 모드 나가기",
             Self::TimelineStart => "타임라인 처음으로",
@@ -279,6 +291,34 @@ impl Default for Shortcuts {
                         key: "ArrowRight".into(),
                         command: false,
                         shift: false,
+                        alt: true,
+                    },
+                ),
+                (AddMarker, Binding::new("M", true)),
+                (
+                    RemoveMarker,
+                    Binding {
+                        key: "M".into(),
+                        command: true,
+                        shift: true,
+                        alt: false,
+                    },
+                ),
+                (
+                    PreviousMarker,
+                    Binding {
+                        key: "ArrowLeft".into(),
+                        command: false,
+                        shift: true,
+                        alt: true,
+                    },
+                ),
+                (
+                    NextMarker,
+                    Binding {
+                        key: "ArrowRight".into(),
+                        command: false,
+                        shift: true,
                         alt: true,
                     },
                 ),
@@ -590,6 +630,19 @@ mod tests {
         assert_eq!(
             shortcuts.binding(Action::NextClip).display(),
             "Alt+ArrowRight"
+        );
+        assert_eq!(shortcuts.binding(Action::AddMarker).display(), "Ctrl+M");
+        assert_eq!(
+            shortcuts.binding(Action::RemoveMarker).display(),
+            "Ctrl+Shift+M"
+        );
+        assert_eq!(
+            shortcuts.binding(Action::PreviousMarker).display(),
+            "Shift+Alt+ArrowLeft"
+        );
+        assert_eq!(
+            shortcuts.binding(Action::NextMarker).display(),
+            "Shift+Alt+ArrowRight"
         );
         assert_eq!(shortcuts.binding(Action::ToggleRollTool).display(), "T");
         assert_eq!(shortcuts.binding(Action::ToggleSlipTool).display(), "S");

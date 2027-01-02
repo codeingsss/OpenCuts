@@ -123,6 +123,28 @@ fn version_guard() {
 }
 
 #[test]
+fn legacy_project_file_opens_and_saves_new_markers() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("legacy.ocproject");
+    let legacy = br#"{"version":1,"clips":[]}"#;
+    fs::write(&path, legacy)?;
+    let (project, original) = snapshot(&path)?;
+    assert!(project.markers.is_empty());
+    let edited = project.apply(opencuts_core::Command::AddMarker {
+        at: 0,
+        label: "첫 마커".into(),
+    })?;
+    let saved = update(&edited, &path, &original)?;
+    assert_eq!(fs::read(&path)?, saved);
+    assert_eq!(load(&path)?.markers, edited.markers);
+    assert_eq!(
+        fs::read_dir(dir.path().join(".opencuts-backups"))?.count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
 fn backup_failure_preserves_the_open_project() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("test.ocproject");
