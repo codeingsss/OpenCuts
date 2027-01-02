@@ -49,11 +49,15 @@ Windows에서는 맑은 고딕을 사용합니다. Linux는 한글 폰트와 ALS
 ```powershell
 $oc = '.\target\release\opencuts-cli.exe'
 & $oc codecs
+& $oc commands
 & $oc import input.mkv first.ocproject
 & $oc inspect first.ocproject
+& $oc edit-id first.ocproject marker.add '{"at":0,"label":"Start"}' marked.ocproject
 & $oc play first.ocproject
 & $oc export first.ocproject libx264 result.mp4
 ```
+
+`commands`는 현재 코어 편집 명령의 ID, 기존 JSON 변형 이름, 입력 형식을 출력합니다. `edit-id`는 해당 ID와 입력 JSON을 검증한 뒤 데스크톱과 같은 `Project::apply` 경로를 실행합니다. 기존 `edit PROJECT JSON NEW.ocproject` 형식도 유지합니다. 작업 내용이 프로젝트 파일에 저장되므로 출력 경로는 원본과 구분하세요.
 
 ### 내보내기
 

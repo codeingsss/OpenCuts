@@ -204,9 +204,10 @@ impl Editor {
         }
     }
     fn edit(&mut self, cmd: Command) {
+        let id = cmd.spec().id;
         match self.project.apply(cmd) {
             Ok(p) => self.accept(Event::Edited(p)),
-            Err(e) => self.status = e.to_string(),
+            Err(e) => self.status = format!("{id}: {e}"),
         }
     }
     fn launch_project(&mut self, ctx: &egui::Context, path: std::path::PathBuf) {

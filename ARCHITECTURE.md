@@ -40,3 +40,5 @@ update는 교체 직전 원본 바이트를 프로젝트 폴더의 `.opencuts-ba
 FFmpeg 프로세스는 네이티브 바인딩보다 실행 비용이 크지만 교체와 오류 격리가 쉽다. 장기적으로 디코더 재사용과 프레임 전송 비용을 비교한다.
 
 [FilmCraft 공개 소스 검토](docs/FILMCRAFT_REVIEW.md)에서 안정적인 항목 ID, 공통 명령 등록부, 정확한 프레임 시간과 타임라인 표시 인덱스를 장기 설계 검증 항목으로 기록했다. 현재 구현과 공개 소스의 주장을 구분하며 OpenCuts의 코드는 독립적으로 작성한다.
+
+현재 `opencuts-core::CommandSpec`는 실행 가능한 프로젝트 편집 명령 32개의 안정적인 ID와 입력 형식을 제공한다. `CommandRequest`는 ID/JSON 인수를 기존 `Command`로 해석하며, 데스크톱의 타입 명령과 CLI `edit-id` 모두 `Project::apply`로 검증된 새 스냅샷을 만든다. 기존 `Command` serde 표현과 `.ocproject` v1 구조는 변경하지 않았다. 등록부는 아직 UI 전용 명령, 사용 가능 조건, 권한·감사 정책을 정의하지 않는다.

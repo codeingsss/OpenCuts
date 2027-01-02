@@ -1,8 +1,10 @@
 //! Nonlinear timeline project model. All time values are nanoseconds.
 mod captions;
+mod commands;
 mod markers;
 use anyhow::{Result, ensure};
 pub use captions::{Caption, composite_captions, parse_srt, to_srt};
+pub use commands::{CommandRequest, CommandSpec};
 pub use markers::Marker;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

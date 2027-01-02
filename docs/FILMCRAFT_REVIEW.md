@@ -12,3 +12,9 @@
 [FilmCraft README의 상태 설명](https://github.com/storytold/filmcraft#status)은 제품을 alpha로 표기하며 플러그인 호스팅, 실제 미디어·플랫폼 검증, 일부 출력 코덱을 남은 작업으로 명시한다. 기능 목록이나 성능 수치를 OpenCuts의 검증 결과로 취급하지 않는다. FilmCraft의 네이티브 코덱 접근과 달리 OpenCuts는 현재 FFmpeg 설치·라이선스·하드웨어 지원을 검증하며 미리보기와 출력을 발전시킨다.
 
 FilmCraft 소스는 [MIT 또는 Apache-2.0](https://github.com/storytold/filmcraft#license-and-credits)이지만 브랜드·에셋에는 별도 조건이 있다. OpenCuts에는 타사 코드·아이콘·프리셋·프로젝트 리소스를 가져오지 않고 공개 설계에서 확인한 문제와 검증 방법만 반영한다.
+
+## OpenCuts에 반영한 첫 단계
+
+OpenCuts 코어에 32개 실제 `Command` 변형의 안정적인 ID와 JSON 입력 설명을 등록했다. `CommandRequest`는 ID와 인수를 기존 타입 명령으로 변환하고, CLI `commands`가 목록을 출력하며 `edit-id`가 데스크톱과 동일한 `Project::apply`를 실행한다. 기존 `edit` JSON 형식은 그대로 유지한다. 모든 변형의 JSON 왕복 및 CLI 두 실행 경로의 결과 동등성을 테스트했다.
+
+이 등록부는 프로젝트 편집 명령만 다룬다. UI 단축키 `Action` 전체, 실행 가능 조건, 권한·미리보기·감사 기록, 플러그인·MCP 호출은 아직 통합되지 않았다. 다음 단계는 안정적인 클립/트랙 ID를 도입하고 인덱스 기반 명령의 재정렬 문제를 마이그레이션 테스트와 함께 해결하는 것이다.
