@@ -17,9 +17,10 @@ pub struct Home {
     pub recent: Vec<PathBuf>,
     name: String,
     location: String,
-    creating: bool,
+    pub(crate) creating: bool,
     library_only: bool,
     filter: String,
+    recent_store: Option<PathBuf>,
 }
 fn config() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
@@ -29,8 +30,8 @@ fn config() -> PathBuf {
         .join("OpenCuts")
         .join("recent.json")
 }
-pub fn recent() -> Vec<PathBuf> {
-    fs::read(config())
+fn recent_at(file: &Path) -> Vec<PathBuf> {
+    fs::read(file)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Vec<PathBuf>>(&bytes).ok())
         .unwrap_or_default()
@@ -39,13 +40,15 @@ pub fn recent() -> Vec<PathBuf> {
         .take(15)
         .collect()
 }
-fn remember(path: &Path) -> Vec<PathBuf> {
-    let mut list = recent();
+pub fn recent() -> Vec<PathBuf> {
+    recent_at(&config())
+}
+fn remember_at(path: &Path, file: &Path) -> Vec<PathBuf> {
+    let mut list = recent_at(file);
     list.retain(|p| p != path);
     list.insert(0, path.to_owned());
     list.truncate(15);
     let persist = || -> Result<()> {
-        let file = config();
         fs::create_dir_all(file.parent().context("Missing app data")?)?;
         fs::write(file, serde_json::to_vec(&list)?)?;
         Ok(())
@@ -56,13 +59,16 @@ fn remember(path: &Path) -> Vec<PathBuf> {
     list
 }
 pub fn opened(path: PathBuf) -> Result<Event> {
+    opened_at(path, &config())
+}
+fn opened_at(path: PathBuf, recent_file: &Path) -> Result<Event> {
     let (p, bytes) = snapshot(&path).with_context(|| {
         format!(
             "프로젝트를 열 수 없습니다. 파일 위치와 형식을 확인하세요. {}",
             path.display()
         )
     })?;
-    let list = remember(&path);
+    let list = remember_at(&path, recent_file);
     Ok(Event::Open(p, path, bytes, list))
 }
 fn destination(folder: &str, title: &str) -> Result<PathBuf> {
@@ -92,14 +98,22 @@ fn destination(folder: &str, title: &str) -> Result<PathBuf> {
     ensure!(dir.is_absolute(), "저장할 폴더를 선택하세요.");
     Ok(dir.join(format!("{title}.ocproject")))
 }
-fn create(path: PathBuf) -> Result<Event> {
+fn create(path: PathBuf, recent_file: PathBuf) -> Result<Event> {
     fs::create_dir_all(path.parent().context("저장 폴더가 없습니다.")?)?;
     save(&Project::default(), &path).context(
         "같은 이름의 파일이 있거나 저장할 수 없습니다. 다른 이름 또는 폴더를 선택하세요.",
     )?;
-    opened(path)
+    opened_at(path, &recent_file)
 }
 impl Editor {
+    #[cfg(feature = "ui-check")]
+    pub(crate) fn visual_create_form(&mut self) {
+        self.new_form();
+        self.home.name = "새 프로젝트 1".into();
+        self.home.location = "C:\\Users\\Public\\Videos\\OpenCuts".into();
+        self.home.recent.clear();
+    }
+
     pub(crate) fn new_form(&mut self) {
         self.home.creating = true;
         self.status.clear();
@@ -442,7 +456,10 @@ impl Editor {
             });
         if create_new {
             match destination(&self.home.location, &self.home.name) {
-                Ok(path) => self.task(ctx, move || create(path)),
+                Ok(path) => {
+                    let recent_file = self.home.recent_store.clone().unwrap_or_else(config);
+                    self.task(ctx, move || create(path, recent_file));
+                }
                 Err(e) => self.status = e.to_string(),
             }
         } else if let Some(path) = chosen {
@@ -476,56 +493,97 @@ mod launcher_tests {
         crate::skin::apply(&ctx);
         let mut app = Editor::default();
         assert!(!app.home.active);
-        let mut draw = |events| {
-            let output = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1100., 720.),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| app.home_screen(ctx),
-            );
-            output.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Text(label) if label.galley.text().contains("새 프로젝트") => {
-                    Some(label.visual_bounding_rect().center())
-                }
-                _ => None,
-            })
-        };
-        let pos = draw(vec![]).expect("Create button");
-        for pressed in [true, false] {
-            draw(vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ]);
+        {
+            let mut draw = |events| {
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1100., 720.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| app.home_screen(ctx),
+                );
+                output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(label) if label.galley.text().contains("새 프로젝트") => {
+                        Some(label.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+            };
+            let pos = draw(vec![]).expect("Create button");
+            for pressed in [true, false] {
+                draw(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
         }
         assert!(app.home.creating);
         assert!(!app.home.active);
-        let path = std::env::temp_dir().join(format!(
-            "oc-{}-{}.ocproject",
+        let test_dir = std::env::temp_dir().join(format!(
+            "oc-home-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_nanos()
         ));
-        let p = Project::default();
-        save(&p, &path)?;
-        let (loaded, bytes) = snapshot(&path)?;
-        app.accept(Event::Open(
-            loaded,
-            path.clone(),
-            bytes.clone(),
-            vec![path.clone()],
-        ));
+        assert!(!test_dir.exists());
+        let path = test_dir.join("첫 편집.ocproject");
+        let recent_file = test_dir.join("recent.json");
+        app.home.name = "첫 편집".into();
+        app.home.location = test_dir.display().to_string();
+        app.home.recent_store = Some(recent_file.clone());
+        {
+            let mut form_frame = |events| {
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1100., 720.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| app.home_screen(ctx),
+                );
+                output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(label) if label.galley.text().contains("프로젝트 만들기") => {
+                        Some(label.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+            };
+            let create_pos = form_frame(vec![]).context("Create project button")?;
+            for pressed in [true, false] {
+                form_frame(vec![
+                    egui::Event::PointerMoved(create_pos),
+                    egui::Event::PointerButton {
+                        pos: create_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+        }
+        let created = app
+            .pending
+            .take()
+            .context("create project worker")?
+            .recv_timeout(std::time::Duration::from_secs(5))??;
+        app.accept(created);
         assert!(app.home.active);
+        assert!(!app.home.creating);
+        assert_eq!(app.home.current.as_ref().map(|(path, _)| path), Some(&path));
+        assert_eq!(app.home.recent, vec![path.clone()]);
         app.edit(opencuts_core::Command::Append(opencuts_core::Clip {
             timeline_start: None,
             track: 0,
@@ -616,6 +674,8 @@ mod launcher_tests {
         assert_eq!(restored.clips.len(), 2);
         assert_eq!(restored.clips[0].track, 1);
         fs::remove_file(&path)?;
+        fs::remove_file(&recent_file)?;
+        fs::remove_dir(&test_dir)?;
         Ok(())
     }
 }

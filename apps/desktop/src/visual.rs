@@ -35,9 +35,11 @@ impl Editor {
             return;
         }
         let view = std::env::var("OPENCUTS_TEST_VIEW").unwrap_or_default();
+        if view == "create" {
+            self.visual_create_form();
+        }
         if self.capture.frames == 0 {
             match view.as_str() {
-                "create" => self.new_form(),
                 "export" => self.output.open = true,
                 "audio" => self.tab = 1,
                 "audiobus" => {

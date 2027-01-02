@@ -86,6 +86,7 @@ impl Editor {
             }
             Event::Open(p, path, data, recent) => {
                 self.home.active = true;
+                self.home.creating = false;
                 self.home.current = Some((path.clone(), data));
                 self.home.recent = recent;
                 self.title = path.file_stem().map(|v| v.to_string_lossy().into_owned());
