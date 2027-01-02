@@ -50,6 +50,8 @@ Windows에서는 맑은 고딕을 사용합니다. Linux는 한글 폰트와 ALS
 $oc = '.\target\release\opencuts-cli.exe'
 & $oc codecs
 & $oc commands
+& $oc inspect-capcut 'C:\path\to\draft_content.json'
+& $oc compare-capcut 'C:\path\to\before.json' 'C:\path\to\after.json'
 & $oc import input.mkv first.ocproject
 & $oc inspect first.ocproject
 & $oc edit-id first.ocproject marker.add '{"at":0,"label":"Start"}' marked.ocproject
@@ -58,6 +60,8 @@ $oc = '.\target\release\opencuts-cli.exe'
 ```
 
 `commands`는 현재 코어 편집 명령의 ID, 기존 JSON 변형 이름, 입력 형식을 출력합니다. `edit-id`는 해당 ID와 입력 JSON을 검증한 뒤 데스크톱과 같은 `Project::apply` 경로를 실행합니다. 기존 `edit PROJECT JSON NEW.ocproject` 형식도 유지합니다. 작업 내용이 프로젝트 파일에 저장되므로 출력 경로는 원본과 구분하세요.
+
+CapCut 초안 검사와 비교 명령은 파일을 읽기만 하고 개인 미디어 경로와 프로젝트 이름·ID를 출력하지 않습니다. 비교할 두 파일은 같은 프로젝트의 편집 전후 저장본이어야 합니다. 분석 범위와 남은 기능은 [CapCut 로직 조사](docs/CAPCUT_LOGIC_REVIEW.md)에 기록했습니다.
 
 ### 내보내기
 

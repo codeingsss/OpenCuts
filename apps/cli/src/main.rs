@@ -1,3 +1,4 @@
+mod capcut;
 use anyhow::{Result, bail, ensure};
 use opencuts_core::{Command, CommandRequest, CommandSpec, Project};
 use opencuts_media::{Settings, Tools};
@@ -8,6 +9,14 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args = args.iter().map(String::as_str).collect::<Vec<_>>();
     match args.as_slice() {
+        ["compare-capcut", before, after] => println!(
+            "{}",
+            serde_json::to_string_pretty(&capcut::compare(Path::new(before), Path::new(after))?)?
+        ),
+        ["inspect-capcut", path] => println!(
+            "{}",
+            serde_json::to_string_pretty(&capcut::inspect(Path::new(path))?)?
+        ),
         ["commands"] => println!("{}", serde_json::to_string_pretty(CommandSpec::all())?),
         ["codecs"] => println!("{}", Tools::discover()?.codecs()?),
         ["import", source, dest] => {
@@ -43,7 +52,7 @@ fn main() -> Result<()> {
             Tools::discover()?.export(&load(Path::new(path))?, encoder, Path::new(dest))?
         }
         _ => bail!(
-            "commands | codecs | import VIDEO NEW.ocproject | inspect PROJECT | edit PROJECT JSON NEW.ocproject | edit-id PROJECT ID ARGS_JSON NEW.ocproject | play PROJECT | export PROJECT ENCODER NEW.mp4 | render PROJECT SETTINGS.json NEW.EXT"
+            "compare-capcut BEFORE.json AFTER.json | inspect-capcut DRAFT_CONTENT.json | commands | codecs | import VIDEO NEW.ocproject | inspect PROJECT | edit PROJECT JSON NEW.ocproject | edit-id PROJECT ID ARGS_JSON NEW.ocproject | play PROJECT | export PROJECT ENCODER NEW.mp4 | render PROJECT SETTINGS.json NEW.EXT"
         ),
     }
     Ok(())
