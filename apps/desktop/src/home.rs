@@ -661,6 +661,13 @@ mod launcher_tests {
         }]);
         app.edit(command.context("clip drag command")?);
         assert_eq!(app.project.clips[0].track, 1);
+        let previous_bytes = app
+            .home
+            .current
+            .as_ref()
+            .context("opened project snapshot")?
+            .1
+            .clone();
         app.save_current(&ctx);
         let answer = app
             .pending
@@ -673,8 +680,16 @@ mod launcher_tests {
         assert_eq!(restored, app.project);
         assert_eq!(restored.clips.len(), 2);
         assert_eq!(restored.clips[0].track, 1);
+        let backup_dir = test_dir.join(".opencuts-backups");
+        let backups = fs::read_dir(&backup_dir)?
+            .map(|entry| entry.map(|value| value.path()))
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read(&backups[0])?, previous_bytes);
         fs::remove_file(&path)?;
         fs::remove_file(&recent_file)?;
+        fs::remove_file(&backups[0])?;
+        fs::remove_dir(&backup_dir)?;
         fs::remove_dir(&test_dir)?;
         Ok(())
     }

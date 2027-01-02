@@ -1,8 +1,8 @@
 //! UTF-8 JSON project persistence.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use opencuts_core::Project;
 use std::{fs, io::Write, path::Path};
-use tempfile::NamedTempFile;
+use tempfile::{Builder, NamedTempFile};
 /// Read a project and reject unknown versions or malformed edits.
 pub fn load(path: &Path) -> Result<Project> {
     Ok(snapshot(path)?.0)
@@ -31,7 +31,35 @@ fn stage(path: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
     Ok(file)
 }
 
+fn backup(path: &Path, original: &[u8]) -> Result<()> {
+    let folder = path
+        .parent()
+        .filter(|v| !v.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join(".opencuts-backups");
+    fs::create_dir_all(&folder)?;
+    ensure!(!folder.is_symlink(), "Backup folder must not be a link");
+    let prefix = format!(
+        "{}-",
+        path.file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .chars()
+            .take(40)
+            .collect::<String>()
+    );
+    let mut file = Builder::new()
+        .prefix(&prefix)
+        .suffix(".ocproject")
+        .tempfile_in(folder)?;
+    file.write_all(original)?;
+    file.as_file().sync_all()?;
+    file.keep()?;
+    Ok(())
+}
+
 /// Save an explicitly opened project atomically. Reject files changed since opening.
+/// Keeps the previous bytes in `.opencuts-backups` before replacing the file.
 /// Returns the bytes for the next conflict check.
 pub fn update(p: &Project, path: &Path, original: &[u8]) -> Result<Vec<u8>> {
     p.validate()?;
@@ -46,6 +74,9 @@ pub fn update(p: &Project, path: &Path, original: &[u8]) -> Result<Vec<u8>> {
         fs::read(path)? == original,
         "다른 곳에서 프로젝트를 수정했습니다. 다른 이름으로 저장하세요."
     );
+    backup(path, original).context(
+        "프로젝트 백업을 만들 수 없습니다. 백업 폴더 권한과 여유 공간을 확인하거나 복사본으로 저장하세요.",
+    )?;
     temp.persist(path)?;
     Ok(data)
 }
@@ -66,9 +97,18 @@ fn save_and_conflict() -> Result<()> {
     let (_, bytes) = snapshot(&path)?;
     assert!(save(&p, &path).is_err());
     update(&p, &path, &bytes)?;
+    let backups = fs::read_dir(dir.path().join(".opencuts-backups"))?
+        .map(|entry| entry.map(|value| value.path()))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(backups.len(), 1);
+    assert_eq!(fs::read(&backups[0])?, bytes);
     fs::write(&path, b"external")?;
     assert!(update(&p, &path, &bytes).is_err());
     assert_eq!(fs::read(path)?, b"external");
+    assert_eq!(
+        fs::read_dir(dir.path().join(".opencuts-backups"))?.count(),
+        1
+    );
     Ok(())
 }
 #[test]
@@ -78,4 +118,18 @@ fn version_guard() {
         ..Project::default()
     };
     assert!(p.validate().is_err());
+}
+
+#[test]
+fn backup_failure_preserves_the_open_project() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("test.ocproject");
+    let mut project = Project::default();
+    save(&project, &path)?;
+    let (_, original) = snapshot(&path)?;
+    project.tracks[0].locked = true;
+    fs::write(dir.path().join(".opencuts-backups"), b"occupied")?;
+    assert!(update(&project, &path, &original).is_err());
+    assert_eq!(fs::read(path)?, original);
+    Ok(())
 }
