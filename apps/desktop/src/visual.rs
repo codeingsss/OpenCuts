@@ -1,16 +1,38 @@
 //! Opt-in framebuffer regression capture. Only the app viewport is captured.
 use crate::Editor;
 use eframe::egui;
-use opencuts_core::MediaKind;
+use opencuts_core::{Command, MediaKind, TrackState};
 use std::{io::Write, path::PathBuf, time::Duration};
 
 #[derive(Default)]
 pub struct Capture {
     frames: u8,
     requested: bool,
+    autosave_triggered: bool,
 }
 impl Editor {
     pub fn visual_check(&mut self, ctx: &egui::Context) {
+        // Exercise the real edit and autosave paths in a disposable project process.
+        // The normal application build has no access to this opt-in check.
+        if std::env::var_os("OPENCUTS_TEST_AUTOSAVE").is_some()
+            && !self.capture.autosave_triggered
+            && self.home.active
+            && self.recovery_offer.is_none()
+            && !self.project.clips.is_empty()
+        {
+            self.capture.autosave_triggered = true;
+            let state = self.project.tracks[0];
+            self.edit(Command::SetTrackState {
+                track: 0,
+                state: TrackState {
+                    locked: !state.locked,
+                    ..state
+                },
+            });
+            if self.dirty {
+                self.autosave.make_due_for_process_check();
+            }
+        }
         let Some(path) = std::env::var_os("OPENCUTS_TEST_FRAME").map(PathBuf::from) else {
             return;
         };

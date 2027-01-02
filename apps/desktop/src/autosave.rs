@@ -25,6 +25,11 @@ impl Autosave {
         self.due = Some(Instant::now() + DELAY);
     }
 
+    #[cfg(feature = "ui-check")]
+    pub(crate) fn make_due_for_process_check(&mut self) {
+        self.due = Some(Instant::now());
+    }
+
     pub(crate) fn reset(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.due = None;
