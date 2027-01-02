@@ -96,6 +96,10 @@ impl Editor {
                         true,
                     );
                 }
+                "middleclip" if self.project.clips.len() > 1 => {
+                    self.selected = self.project.clips.len() / 2;
+                    self.selection = vec![self.selected];
+                }
                 "splitall" => {
                     self.selected = 0;
                     self.selection = vec![0];

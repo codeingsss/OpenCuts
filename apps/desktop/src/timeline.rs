@@ -724,6 +724,11 @@ impl Timeline {
                                 );
                                 return;
                             }
+                            let mut selected_flags = vec![false; p.clips.len()];
+                            for &index in selection.iter() {
+                                selected_flags[index] = true;
+                            }
+                            let mut dense_selected = Vec::new();
                             for (i, c) in p.clips.iter().enumerate() {
                                 let start = starts[i];
                                 let end = start + (c.end - c.start);
@@ -732,6 +737,18 @@ impl Timeline {
                                     pos2(x(start), row_top),
                                     pos2(x(end), row_top + video_height - 2.),
                                 );
+                                let dense = item.width() < 6.;
+                                let painted = if dense {
+                                    Rect::from_min_max(
+                                        pos2(item.left().floor(), item.top()),
+                                        pos2(
+                                            item.right().ceil().max(item.left().floor() + 1.),
+                                            item.bottom(),
+                                        ),
+                                    )
+                                } else {
+                                    item
+                                };
                                 if self.reveal_selection == Some(i) {
                                     ui.scroll_to_rect(item, Some(egui::Align::Center));
                                     self.reveal_selection = None;
@@ -742,10 +759,10 @@ impl Timeline {
                                 {
                                     seek = Some(start);
                                 }
-                                if !item.intersects(viewport) {
+                                if !painted.intersects(viewport) {
                                     continue;
                                 }
-                                let selected = selection.contains(&i);
+                                let selected = selected_flags[i];
                                 let color = if c.kind == MediaKind::Audio {
                                     if selected {
                                         C::from_rgb(54, 72, 80)
@@ -762,6 +779,45 @@ impl Timeline {
                                 } else {
                                     color.gamma_multiply(0.45)
                                 };
+                                if dense {
+                                    // A clip narrower than its label or thumbnail cannot show
+                                    // either meaningfully. Keep its video and audio presence in
+                                    // the overview without creating text and texture shapes.
+                                    painter.rect_filled(painted, 0., color);
+                                    if selected {
+                                        dense_selected.push((
+                                            c.track,
+                                            painted.left(),
+                                            painted.right(),
+                                        ));
+                                    }
+                                    for (track, _) in c.audio.iter().enumerate() {
+                                        let row_top = bottom + 5. + audio_height * track as f32;
+                                        let row = Rect::from_min_max(
+                                            pos2(painted.left(), row_top),
+                                            pos2(
+                                                painted.right(),
+                                                (row_top + audio_height - 2.).min(rect.bottom()),
+                                            ),
+                                        );
+                                        if row.height() > 0. {
+                                            let muted = c
+                                                .audio_edits
+                                                .get(track)
+                                                .is_some_and(|edit| edit.mute);
+                                            painter.rect_filled(
+                                                row,
+                                                0.,
+                                                if muted {
+                                                    C::from_rgb(53, 48, 48)
+                                                } else {
+                                                    C::from_rgb(24, 70, 72)
+                                                },
+                                            );
+                                        }
+                                    }
+                                    continue;
+                                }
                                 painter.rect_filled(item, 5., color);
                                 let inside = ui.painter_at(item);
                                 let art = bin.art.get(&c.path);
@@ -909,6 +965,45 @@ impl Timeline {
                                         }
                                     }
                                 }
+                            }
+                            dense_selected
+                                .sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+                            let mut selection_run: Option<(u8, f32, f32)> = None;
+                            let paint_selection = |(track, left, right): (u8, f32, f32)| {
+                                let y = top + video_top + f32::from(track) * video_height;
+                                let region = Rect::from_min_max(
+                                    pos2(left, y),
+                                    pos2(right, y + video_height - 2.),
+                                );
+                                if region.width() < 3. {
+                                    painter.vline(
+                                        region.center().x,
+                                        region.y_range(),
+                                        Stroke::new(2.0_f32, MINT),
+                                    );
+                                } else {
+                                    painter.rect_stroke(
+                                        region,
+                                        0.,
+                                        Stroke::new(2.0_f32, MINT),
+                                        StrokeKind::Inside,
+                                    );
+                                }
+                            };
+                            for span in dense_selected {
+                                if let Some(run) = &mut selection_run
+                                    && run.0 == span.0
+                                    && span.1 <= run.2
+                                {
+                                    run.2 = run.2.max(span.2);
+                                } else {
+                                    if let Some(run) = selection_run.replace(span) {
+                                        paint_selection(run);
+                                    }
+                                }
+                            }
+                            if let Some(run) = selection_run {
+                                paint_selection(run);
                             }
                             if let Some(drag) = self.drag
                                 && let Some(pointer) = response.interact_pointer_pos()
@@ -2489,5 +2584,153 @@ mod tests {
             lane.snap_time(&project, &starts, 1, 990_000_000, 0),
             990_000_000
         );
+    }
+
+    #[test]
+    fn dense_overview_still_selects_the_clicked_clip() {
+        let clip = Clip {
+            timeline_start: None,
+            track: 0,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable"),
+            start: 0,
+            end: 1_000_000_000,
+            duration: 1_000_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        let project = Project {
+            clips: vec![clip; 1_000],
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut lane = Timeline::default();
+        let mut selected = 0;
+        let mut selection = vec![0];
+        let mut monitor = Monitor::default();
+        monitor.seek(500_000_000);
+        let bin = Bin::default();
+        let mut frame = |events| {
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 500.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        lane.draw(
+                            ui,
+                            &project,
+                            &mut selected,
+                            &mut selection,
+                            &mut monitor,
+                            &bin,
+                        );
+                    });
+                },
+            );
+        };
+        let pos = pos2(530., 65.);
+        frame(vec![]);
+        frame(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        frame(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        assert_eq!(selection, [selected]);
+        assert!((450..550).contains(&selected), "selected clip: {selected}");
+        assert_eq!(monitor.position, 500_000_000);
+    }
+
+    #[test]
+    #[ignore = "manual release timeline benchmark; run with --ignored --nocapture"]
+    fn benchmark_timeline_frame_sizes() {
+        use std::time::Instant;
+
+        for count in [100, 1_000, 10_000] {
+            let clip = Clip {
+                timeline_start: None,
+                track: 0,
+                kind: MediaKind::Video,
+                path: std::env::current_exe().expect("test executable"),
+                start: 0,
+                end: 1_000_000_000,
+                duration: 1_000_000_000,
+                codec: "fixture".into(),
+                audio: vec![],
+                audio_edits: vec![],
+                adjust: Adjust::default(),
+            };
+            let project = Project {
+                clips: vec![clip; count],
+                ..Default::default()
+            };
+            for (mode, fit, select_all) in [
+                ("zoomed", false, false),
+                ("fit", true, false),
+                ("fit-all-selected", true, true),
+            ] {
+                let ctx = egui::Context::default();
+                let mut lane = Timeline {
+                    fit,
+                    ..Default::default()
+                };
+                let mut selected = 0;
+                let mut selection = if select_all {
+                    (0..count).collect()
+                } else {
+                    vec![0]
+                };
+                let mut monitor = Monitor::default();
+                let bin = Bin::default();
+                let mut samples = Vec::with_capacity(30);
+                for iteration in 0..35 {
+                    let before = Instant::now();
+                    let output = ctx.run(
+                        RawInput {
+                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 900.))),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            egui::CentralPanel::default().show(ctx, |ui| {
+                                lane.draw(
+                                    ui,
+                                    &project,
+                                    &mut selected,
+                                    &mut selection,
+                                    &mut monitor,
+                                    &bin,
+                                );
+                            });
+                        },
+                    );
+                    std::hint::black_box(output.shapes.len());
+                    if iteration >= 5 {
+                        samples.push(before.elapsed().as_secs_f64() * 1000.);
+                    }
+                }
+                samples.sort_by(f64::total_cmp);
+                println!(
+                    "timeline {count} clips {mode}: median {:.3} ms, p95 {:.3} ms",
+                    samples[14], samples[28]
+                );
+            }
+        }
     }
 }
