@@ -1,6 +1,8 @@
 //! UTF-8 JSON project persistence.
+mod recovery;
 use anyhow::{Context, Result, ensure};
 use opencuts_core::Project;
+pub use recovery::{dismiss_recovery, read_recovery, recovery_path, write_recovery};
 use std::{fs, io::Write, path::Path};
 use tempfile::{Builder, NamedTempFile};
 /// Read a project and reject unknown versions or malformed edits.

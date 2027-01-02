@@ -18,7 +18,9 @@ codec은 비디오 코덱 이름이고 audio는 원본 순서의 트랙 이름 �
 명령은 Append(Clip), Remove(index), Trim(index,start,end), Split(index,at), AssignTrack(index,track), Place(index,track,start)이다. 인덱스는 0부터 시작한다.
 선택 필드 adjust는 scale(크기 %), x와 y(캔버스 대비 %), rotation(도), flip(수평 반전), gain_db(전체 클립 오디오 이득), mute(전체 음소거)를 기록한다. audio_edits는 스트림별 게인, 음소거, 팬이다. 이전 파일은 원본 크기와 0 dB 및 팬 중앙으로 열린다. Command::Adjust, AudioAdjust, Move, Duplicate, Relink를 CLI와 UI에서 사용한다.
 Project::apply는 검증한 새 스냅샷을 반환한다. load는 버전과 범위를 검사하고 save는 새 파일만 생성한다. snapshot은 검증한 프로젝트와 원본 바이트를 반환한다. update는 열었을 때의 바이트와 디스크를 대조하고 같은 디렉터리의 임시 파일을 원자적으로 교체한다. 외부 프로세스와의 동시 쓰기 잠금은 지원하지 않는다.
-update는 교체 직전 원본 바이트를 프로젝트 폴더의 `.opencuts-backups`에 고유 이름으로 동기화해 보존한다. 원본 충돌이 확인되면 백업을 새로 만들지 않는다. 백업을 쓸 수 없으면 프로젝트 본파일 교체를 중단한다. 백업 자동 정리·복구 UI·충돌 없는 동시 쓰기 보장은 아직 없다.
+update는 교체 직전 원본 바이트를 프로젝트 폴더의 `.opencuts-backups`에 고유 이름으로 동기화해 보존한다. 원본 충돌이 확인되면 백업을 새로 만들지 않는다. 백업을 쓸 수 없으면 프로젝트 본파일 교체를 중단한다. 백업 자동 정리와 충돌 없는 동시 쓰기 보장은 아직 없다.
+
+자동 복구 사이드카는 `name.ocproject.recovery` JSON이다. `format_version`(1), `source_name`, 기준 `base` 프로젝트, 저장하지 않은 `edited` 프로젝트와 `dismissed`를 담는다. 편집이 30초 동안 없으면 별도 워커가 원본 바이트가 여전히 같음을 확인하고 임시 파일을 동기화한 뒤 사이드카를 교체한다. 원본 프로젝트를 열 때 사이드카의 기준 프로젝트가 현재 저장된 프로젝트와 같고 `dismissed`가 거짓일 때만 복구 선택 창을 표시한다. 복구 선택은 메모리에서만 적용하고 수동 저장 전까지 원본을 바꾸지 않는다. 원본 사용을 선택하면 사이드카를 삭제하지 않고 `dismissed`만 바꾼다. 파일 크기와 쓰기 빈도의 대형 프로젝트 벤치마크, 동일 파일의 외부 프로세스 동시 쓰기 잠금은 아직 필요하다.
 
 ## UI 후보 비교
 

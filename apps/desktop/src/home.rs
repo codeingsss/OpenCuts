@@ -1,9 +1,9 @@
 //! Project launcher. File probing and persistence run on the editor's task channel.
-use crate::{Editor, Event, skin::*};
+use crate::{Editor, Event, OpenedProject, skin::*};
 use anyhow::{Context, Result, ensure};
 use eframe::egui::{self, Align, Layout, RichText, vec2};
 use opencuts_core::Project;
-use opencuts_project::{save, snapshot, update};
+use opencuts_project::{read_recovery, save, snapshot, update};
 use rfd::FileDialog;
 use std::{
     fs,
@@ -62,14 +62,30 @@ pub fn opened(path: PathBuf) -> Result<Event> {
     opened_at(path, &config())
 }
 fn opened_at(path: PathBuf, recent_file: &Path) -> Result<Event> {
-    let (p, bytes) = snapshot(&path).with_context(|| {
+    let (project, bytes) = snapshot(&path).with_context(|| {
         format!(
             "프로젝트를 열 수 없습니다. 파일 위치와 형식을 확인하세요. {}",
             path.display()
         )
     })?;
+    let (recovery, recovery_warning) = match read_recovery(&path, &project) {
+        Ok(recovery) => (recovery, None),
+        Err(error) => (
+            None,
+            Some(format!(
+                "복구 파일을 읽지 못했습니다: {error:#}. 원본 프로젝트를 열었습니다."
+            )),
+        ),
+    };
     let list = remember_at(&path, recent_file);
-    Ok(Event::Open(p, path, bytes, list))
+    Ok(Event::Open(OpenedProject {
+        project,
+        path,
+        bytes,
+        recent: list,
+        recovery,
+        recovery_warning,
+    }))
 }
 fn destination(folder: &str, title: &str) -> Result<PathBuf> {
     let title = title.trim();
@@ -147,6 +163,9 @@ impl Editor {
     }
 
     pub fn save_current(&mut self, ctx: &egui::Context) {
+        if self.pending.is_some() {
+            return;
+        }
         if let Some((path, bytes)) = self.home.current.clone() {
             let p = self.project.clone();
             self.task(ctx, move || {
@@ -480,6 +499,26 @@ mod tests {
             destination(&d.to_string_lossy(), "첫 편집")?,
             d.join("첫 편집.ocproject")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn opening_a_project_offers_recovery_without_replacing_the_source() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("edit.ocproject");
+        let stored = Project::default();
+        save(&stored, &path)?;
+        let (_, original) = snapshot(&path)?;
+        let mut edited = stored.clone();
+        edited.tracks[0].locked = true;
+        opencuts_project::write_recovery(&edited, &path, &original)?;
+        let Event::Open(opened) = opened_at(path.clone(), &folder.path().join("recent.json"))?
+        else {
+            anyhow::bail!("expected project open event");
+        };
+        assert_eq!(opened.project, stored);
+        assert_eq!(opened.recovery, Some(edited));
+        assert_eq!(fs::read(path)?, original);
         Ok(())
     }
 }

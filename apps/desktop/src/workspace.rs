@@ -8,6 +8,19 @@ use rfd::FileDialog;
 use std::path::PathBuf;
 
 impl Editor {
+    pub(crate) fn return_home(&mut self, new_project: bool) {
+        let recent = std::mem::take(&mut self.home.recent);
+        let encoders = std::mem::take(&mut self.output.encoders);
+        let shortcuts = std::mem::take(&mut self.shortcuts);
+        *self = Self::default();
+        self.home.recent = recent;
+        self.output.encoders = encoders;
+        self.shortcuts = shortcuts;
+        if new_project {
+            self.new_form();
+        }
+    }
+
     fn import(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
         if files.is_empty() {
             return;
@@ -37,6 +50,7 @@ impl Editor {
                 .reset(self.monitor.position.min(p.duration().saturating_sub(1)));
             to.push(std::mem::replace(&mut self.project, p));
             self.dirty = true;
+            self.autosave.changed();
             self.media.sync(&self.project);
         }
     }
@@ -48,7 +62,10 @@ impl Editor {
                 && !self.output.open
                 && self.shortcut_pressed(&ctx, Action::NewProject);
             let go_home = ui
-                .add_enabled(!self.renders.busy(), Button::new("‹ 프로젝트"))
+                .add_enabled(
+                    !self.renders.busy() && self.pending.is_none(),
+                    Button::new("‹ 프로젝트"),
+                )
                 .clicked()
                 || new_requested;
             if go_home
@@ -59,15 +76,17 @@ impl Editor {
                         .show()
                         == rfd::MessageDialogResult::Yes)
             {
-                let recent = std::mem::take(&mut self.home.recent);
-                let encoders = std::mem::take(&mut self.output.encoders);
-                let shortcuts = std::mem::take(&mut self.shortcuts);
-                *self = Self::default();
-                self.home.recent = recent;
-                self.output.encoders = encoders;
-                self.shortcuts = shortcuts;
-                if new_requested {
-                    self.new_form();
+                if self.dirty
+                    && let Some((path, _)) = &self.home.current
+                {
+                    let path = path.clone();
+                    let autosave = std::mem::take(&mut self.autosave);
+                    self.task(&ctx, move || {
+                        autosave.wait_and_dismiss(&path)?;
+                        Ok(Event::GoHome(new_requested))
+                    });
+                } else {
+                    self.return_home(new_requested);
                 }
                 ctx.request_repaint();
                 return;
@@ -75,13 +94,17 @@ impl Editor {
             logo(ui);
             ui.label(RichText::new("OpenCuts").size(18.).strong());
             ui.add_space(6.);
-            let open_requested = ui
-                .button(format!(
-                    "\u{c5f4}\u{ae30}   {}",
-                    self.shortcuts.binding(Action::Open).display()
-                ))
-                .clicked()
-                || self.shortcut_pressed(&ctx, Action::Open);
+            let open_requested = self.pending.is_none()
+                && (ui
+                    .add_enabled(
+                        self.pending.is_none(),
+                        Button::new(format!(
+                            "\u{c5f4}\u{ae30}   {}",
+                            self.shortcuts.binding(Action::Open).display()
+                        )),
+                    )
+                    .clicked()
+                    || self.shortcut_pressed(&ctx, Action::Open));
             if open_requested
                 && (!self.dirty
                     || rfd::MessageDialog::new()
@@ -93,15 +116,30 @@ impl Editor {
                     .add_filter("OpenCuts", &["ocproject"])
                     .pick_file()
             {
-                self.launch_project(&ctx, path);
+                if self.dirty
+                    && let Some((old_path, _)) = &self.home.current
+                {
+                    let old_path = old_path.clone();
+                    let autosave = std::mem::take(&mut self.autosave);
+                    self.task(&ctx, move || {
+                        autosave.wait_and_dismiss(&old_path)?;
+                        crate::home::opened(path)
+                    });
+                } else {
+                    self.launch_project(&ctx, path);
+                }
             }
-            if ui
-                .button(format!(
-                    "\u{c800}\u{c7a5}   {}",
-                    self.shortcuts.binding(Action::Save).display()
-                ))
-                .clicked()
-                || !self.output.open && self.shortcut_pressed(&ctx, Action::Save)
+            if self.pending.is_none()
+                && (ui
+                    .add_enabled(
+                        self.pending.is_none(),
+                        Button::new(format!(
+                            "\u{c800}\u{c7a5}   {}",
+                            self.shortcuts.binding(Action::Save).display()
+                        )),
+                    )
+                    .clicked()
+                    || !self.output.open && self.shortcut_pressed(&ctx, Action::Save))
             {
                 self.save_current(&ctx);
             }
@@ -148,13 +186,17 @@ impl Editor {
                     ui.close_menu();
                 }
             });
-            if (ui
-                .button(format!(
-                    "복사본 저장   {}",
-                    self.shortcuts.binding(Action::SaveCopy).display()
-                ))
-                .clicked()
-                || !self.output.open && self.shortcut_pressed(&ctx, Action::SaveCopy))
+            if self.pending.is_none()
+                && (ui
+                    .add_enabled(
+                        self.pending.is_none(),
+                        Button::new(format!(
+                            "복사본 저장   {}",
+                            self.shortcuts.binding(Action::SaveCopy).display()
+                        )),
+                    )
+                    .clicked()
+                    || !self.output.open && self.shortcut_pressed(&ctx, Action::SaveCopy))
                 && let Some(path) = FileDialog::new()
                     .set_file_name("edit.ocproject")
                     .save_file()

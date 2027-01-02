@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod autosave;
 mod bin;
 mod home;
 mod monitor;
@@ -18,12 +19,22 @@ use std::path::PathBuf;
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
+struct OpenedProject {
+    project: Project,
+    path: PathBuf,
+    bytes: Vec<u8>,
+    recent: Vec<PathBuf>,
+    recovery: Option<Project>,
+    recovery_warning: Option<String>,
+}
 enum Event {
-    Open(Project, PathBuf, Vec<u8>, Vec<PathBuf>),
+    Open(OpenedProject),
     Edited(Project),
     Info(String),
     Ready(Vec<String>, Vec<PathBuf>),
     Saved(PathBuf, Vec<u8>),
+    GoHome(bool),
+    CloseAfterDiscard,
 }
 #[derive(Default)]
 struct Editor {
@@ -44,6 +55,9 @@ struct Editor {
     output: output::Panel,
     renders: queue::Queue,
     dirty: bool,
+    autosave: autosave::Autosave,
+    recovery_offer: Option<Project>,
+    close_after_discard: bool,
     inspector_drag: Option<usize>,
     hide_bin: bool,
     hide_inspector: bool,
@@ -79,22 +93,38 @@ impl Editor {
                 self.status = "Codec tools ready".into();
             }
             Event::Info(s) => self.status = s,
+            Event::GoHome(new_project) => self.return_home(new_project),
+            Event::CloseAfterDiscard => {
+                self.dirty = false;
+                self.close_after_discard = true;
+            }
             Event::Saved(path, data) => {
                 self.status = format!("저장 완료  {}", path.display());
                 self.home.current = Some((path, data));
                 self.dirty = false;
+                self.autosave.reset();
             }
-            Event::Open(p, path, data, recent) => {
+            Event::Open(opened) => {
+                let OpenedProject {
+                    project,
+                    path,
+                    bytes,
+                    recent,
+                    recovery,
+                    recovery_warning,
+                } = opened;
+                self.autosave.reset();
+                self.recovery_offer = recovery;
                 self.home.active = true;
                 self.home.creating = false;
-                self.home.current = Some((path.clone(), data));
+                self.home.current = Some((path.clone(), bytes));
                 self.home.recent = recent;
                 self.title = path.file_stem().map(|v| v.to_string_lossy().into_owned());
                 self.tab = 0;
                 self.focus_mode = false;
                 self.lane = Default::default();
                 self.media = bin::Bin::default();
-                self.project = p;
+                self.project = project;
                 self.monitor.reset(0);
                 self.monitor.audio = if self.project.clips.iter().any(|c| !c.audio.is_empty()) {
                     monitor::MonitorAudio::Stream(0)
@@ -110,6 +140,9 @@ impl Editor {
                     .collect();
                 self.dirty = false;
                 self.tab = 0;
+                if let Some(warning) = recovery_warning {
+                    self.status = warning;
+                }
             }
             Event::Edited(p) => {
                 if p.clips.len() > self.project.clips.len()
@@ -132,6 +165,7 @@ impl Editor {
                 }
                 self.redo.clear();
                 self.dirty = true;
+                self.autosave.changed();
                 self.selected = self
                     .selected
                     .min(self.project.clips.len().saturating_sub(1));
@@ -156,6 +190,7 @@ impl Editor {
                 self.monitor.reset(self.monitor.position);
                 self.dirty = true;
                 self.redo.clear();
+                self.autosave.changed();
             }
             Ok(next) => {
                 self.accept(Event::Edited(next));
@@ -187,6 +222,10 @@ impl eframe::App for Editor {
                 }
             }
         }
+        if self.close_after_discard {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         self.selected = self
             .selected
             .min(self.project.clips.len().saturating_sub(1));
@@ -210,15 +249,26 @@ impl eframe::App for Editor {
             self.status =
                 "렌더가 끝나면 닫을 수 있습니다. 대기 중인 작업은 대기열에서 취소할 수 있습니다."
                     .into();
-        } else if self.dirty
-            && ctx.input(|i| i.viewport().close_requested())
-            && rfd::MessageDialog::new()
+        } else if self.pending.is_some() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.status = "진행 중인 작업이 끝나면 닫을 수 있습니다.".into();
+        } else if self.dirty && ctx.input(|i| i.viewport().close_requested()) {
+            let discard = rfd::MessageDialog::new()
                 .set_title("저장하지 않은 변경을 버리고 닫을까요?")
                 .set_buttons(rfd::MessageButtons::YesNo)
                 .show()
-                != rfd::MessageDialogResult::Yes
-        {
+                == rfd::MessageDialogResult::Yes;
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if discard && let Some((path, _)) = &self.home.current {
+                let path = path.clone();
+                let autosave = std::mem::take(&mut self.autosave);
+                self.task(ctx, move || {
+                    autosave.wait_and_dismiss(&path)?;
+                    Ok(Event::CloseAfterDiscard)
+                });
+            } else if discard {
+                self.close_after_discard = true;
+            }
         }
         if self.output.open {
             self.output.still = self.monitor.snapshot();
@@ -233,6 +283,13 @@ impl eframe::App for Editor {
             ctx.request_repaint();
         }
         self.workspace(ctx);
+        self.show_recovery_offer(ctx);
+        if let Some(status) =
+            self.autosave
+                .update(ctx, self.home.current.as_ref(), &self.project, self.dirty)
+        {
+            self.status = status;
+        }
         if !ctx.input(|i| i.pointer.primary_down()) {
             self.inspector_drag = None;
         }
