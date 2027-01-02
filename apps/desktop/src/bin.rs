@@ -37,6 +37,19 @@ pub fn name(path: &Path) -> String {
         .into_owned()
 }
 impl Bin {
+    #[cfg(feature = "ui-check")]
+    pub(crate) fn ready_for_visual_check(&self, project: &Project) -> bool {
+        self.active.is_none()
+            && self.todo.is_empty()
+            && project.clips.iter().all(|clip| {
+                self.art.get(&clip.path).is_some_and(|art| {
+                    !art.error.is_empty()
+                        || (clip.kind == MediaKind::Audio || art.image.is_some())
+                            && art.peaks.len() >= clip.audio.len()
+                })
+            })
+    }
+
     pub fn sync(&mut self, p: &Project) {
         for clip in &p.clips {
             if self.art.contains_key(&clip.path) {

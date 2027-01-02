@@ -264,9 +264,10 @@ impl Tools {
         }
         let subtitle_dir = if video && s.burn_captions && !p.captions.is_empty() {
             let dir = tempfile::tempdir()?;
+            let display = opencuts_core::composite_captions(&p.captions, 0, p.duration())?;
             std::fs::write(
                 dir.path().join("captions.srt"),
-                opencuts_core::to_srt(&p.captions),
+                opencuts_core::to_srt(&display),
             )?;
             cmd.current_dir(dir.path());
             Some(dir)

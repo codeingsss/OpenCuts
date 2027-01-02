@@ -1,6 +1,7 @@
 //! Editable plain-text captions and SubRip exchange. Times are integer nanoseconds.
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// A half-open caption interval on the project timeline.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -60,16 +61,57 @@ pub(crate) fn remove(captions: &mut Vec<Caption>, at: u64) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn interval(captions: &[Caption], start: u64, end: u64) -> Vec<Caption> {
-    captions
-        .iter()
-        .filter(|caption| caption.at < end && caption.end > start)
-        .map(|caption| Caption {
-            at: caption.at.max(start) - start,
-            end: caption.end.min(end) - start,
-            text: caption.text.clone(),
-        })
-        .collect()
+/// Flatten overlapping captions into disjoint display intervals within `[start, end)`.
+/// Times are integer nanoseconds relative to `start`. Text is stacked in source order.
+/// Rejects stacks whose combined text exceeds the project's 2000-character caption limit.
+pub fn composite_captions(captions: &[Caption], start: u64, end: u64) -> Result<Vec<Caption>> {
+    ensure!(start < end, "End must be after start");
+    validate(captions)?;
+    let mut events = Vec::<(u64, bool, usize)>::new();
+    for (index, caption) in captions.iter().enumerate() {
+        let from = caption.at.max(start);
+        let to = caption.end.min(end);
+        if from < to {
+            events.push((from, true, index));
+            events.push((to, false, index));
+        }
+    }
+    // At a shared boundary, remove ending cues before activating new cues.
+    events.sort_unstable();
+    let mut active = BTreeSet::<usize>::new();
+    let mut result = Vec::new();
+    let mut cursor = start;
+    let mut position = 0;
+    while position < events.len() {
+        let boundary = events[position].0;
+        if cursor < boundary && !active.is_empty() {
+            let text = active
+                .iter()
+                .map(|index| captions[*index].text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            ensure!(
+                text.chars().count() <= 2000,
+                "Overlapping caption text exceeds 2000 characters"
+            );
+            result.push(Caption {
+                at: cursor - start,
+                end: boundary - start,
+                text,
+            });
+        }
+        while position < events.len() && events[position].0 == boundary {
+            let (_, begins, index) = events[position];
+            if begins {
+                active.insert(index);
+            } else {
+                active.remove(&index);
+            }
+            position += 1;
+        }
+        cursor = boundary;
+    }
+    Ok(result)
 }
 
 fn parse_time(value: &str) -> Result<u64> {
@@ -106,7 +148,7 @@ fn format_time(ms: u128) -> String {
 }
 
 /// Parse UTF-8 SubRip text into sorted caption intervals. Reject malformed blocks.
-/// The caller must validate parsed captions against its project duration.
+/// Captions can extend a project's duration; the caller adds them through `Command`.
 pub fn parse_srt(input: &str) -> Result<Vec<Caption>> {
     let normalized = input.trim_start_matches('\u{feff}').replace("\r\n", "\n");
     let mut result = Vec::new();

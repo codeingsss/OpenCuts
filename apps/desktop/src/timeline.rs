@@ -8,6 +8,35 @@ use eframe::egui::{
     self, Align2, Color32 as C, FontId, Pos2, Rect, Stroke, StrokeKind, pos2, vec2,
 };
 use opencuts_core::{AudioTrackState, Caption, Command, MediaKind, Project, TrackState};
+use std::{cmp::Reverse, collections::BinaryHeap};
+
+/// Assign sorted, half-open caption intervals to the fewest non-overlapping rows.
+fn caption_rows(captions: &[Caption]) -> (Vec<usize>, usize) {
+    let mut active = BinaryHeap::<Reverse<(u64, usize)>>::new();
+    let mut free = BinaryHeap::<Reverse<usize>>::new();
+    let mut rows = Vec::with_capacity(captions.len());
+    let mut count = 0;
+    for caption in captions {
+        while active
+            .peek()
+            .is_some_and(|Reverse((end, _))| *end <= caption.at)
+        {
+            if let Some(Reverse((_, row))) = active.pop() {
+                free.push(Reverse(row));
+            }
+        }
+        let row = if let Some(Reverse(row)) = free.pop() {
+            row
+        } else {
+            let row = count;
+            count += 1;
+            row
+        };
+        rows.push(row);
+        active.push(Reverse((caption.end, row)));
+    }
+    (rows, count)
+}
 #[derive(Clone, Copy)]
 enum Drag {
     In(usize),
@@ -415,8 +444,9 @@ impl Timeline {
         } else {
             ((ui.available_height() - 112.) / audio_tracks as f32).clamp(18., 44.)
         };
-        let caption_row = !p.captions.is_empty();
-        let video_top = if caption_row { 65. } else { 27. };
+        let (caption_lanes, caption_count) = caption_rows(&p.captions);
+        let caption_row = caption_count > 0;
+        let video_top = 27. + 38. * caption_count as f32;
         let video_bottom = video_top + video_height * video_tracks as f32;
         let timeline_height = video_bottom + 5. + audio_height * audio_tracks as f32;
         if self.fit && extent > 0 {
@@ -440,8 +470,12 @@ impl Timeline {
                             ink,
                         );
                     };
-                    if caption_row {
-                        draw(45., "자막".into(), C::from_rgb(228, 191, 115));
+                    for row in 0..caption_count {
+                        draw(
+                            45. + 38. * row as f32,
+                            format!("T{} 자막", row + 1),
+                            C::from_rgb(228, 191, 115),
+                        );
                     }
                     for track in 0..video_tracks {
                         let state = p.tracks[track];
@@ -607,7 +641,7 @@ impl Timeline {
                             }
                             if response.drag_started()
                                 && let Some(pointer) = ui.input(|i| i.pointer.press_origin())
-                                && pointer.y > rect.top() + 27.
+                                && pointer.y >= rect.top() + video_top
                                 && pointer.y < rect.top() + video_bottom
                             {
                                 self.anchor = pointer.x;
@@ -788,12 +822,16 @@ impl Timeline {
                                         && response.contains_pointer())
                                 && let Some(pointer) = response.interact_pointer_pos()
                                 && !(caption_row
-                                    && pointer.y >= rect.top() + 30.
-                                    && pointer.y <= rect.top() + 61.
-                                    && p.captions.iter().any(|caption| {
-                                        pointer.x >= x(caption.at)
-                                            && pointer.x <= x(caption.end).max(x(caption.at) + 3.)
-                                    }))
+                                    && p.captions.iter().zip(&caption_lanes).any(
+                                        |(caption, row)| {
+                                            let row_top = rect.top() + 30. + 38. * *row as f32;
+                                            pointer.y >= row_top
+                                                && pointer.y <= row_top + 31.
+                                                && pointer.x >= x(caption.at)
+                                                && pointer.x
+                                                    <= x(caption.end).max(x(caption.at) + 3.)
+                                        },
+                                    ))
                                 && !(pointer.y < rect.top() + video_top
                                     && p.markers
                                         .iter()
@@ -867,11 +905,12 @@ impl Timeline {
                             let mut t = (at(viewport.left()) as f64 / 1e9 / tick).floor() * tick;
                             let top = rect.top();
                             let bottom = top + video_bottom;
-                            if caption_row {
+                            for row in 0..caption_count {
+                                let row_top = top + 38. * row as f32;
                                 painter.rect_filled(
                                     Rect::from_min_max(
-                                        pos2(rect.left(), top + 28.),
-                                        pos2(rect.right(), top + 63.),
+                                        pos2(rect.left(), row_top + 28.),
+                                        pos2(rect.right(), row_top + 63.),
                                     ),
                                     3.,
                                     C::from_rgb(42, 38, 43),
@@ -991,10 +1030,11 @@ impl Timeline {
                             if !ui.input(|input| input.pointer.primary_down()) {
                                 self.marker_drag = None;
                             }
-                            for caption in &p.captions {
+                            for (caption, row) in p.captions.iter().zip(&caption_lanes) {
+                                let row_top = top + 38. * *row as f32;
                                 let item = Rect::from_min_max(
-                                    pos2(x(caption.at), top + 30.),
-                                    pos2(x(caption.end).max(x(caption.at) + 3.), top + 61.),
+                                    pos2(x(caption.at), row_top + 30.),
+                                    pos2(x(caption.end).max(x(caption.at) + 3.), row_top + 61.),
                                 );
                                 if !item.intersects(viewport) {
                                     continue;
@@ -1885,6 +1925,83 @@ mod tests {
         assert_eq!(lane.selected_caption, Some(1_000_000_000));
         assert!(selection.is_empty());
         assert_eq!(monitor.position, 1_000_000_000);
+    }
+
+    #[test]
+    fn overlapping_captions_get_separate_selectable_rows() {
+        let captions = vec![
+            Caption {
+                at: 0,
+                end: 4_000_000_000,
+                text: "긴 자막".into(),
+            },
+            Caption {
+                at: 1_000_000_000,
+                end: 2_000_000_000,
+                text: "짧은 자막".into(),
+            },
+            Caption {
+                at: 2_000_000_000,
+                end: 3_000_000_000,
+                text: "다음 자막".into(),
+            },
+        ];
+        assert_eq!(caption_rows(&captions), (vec![0, 1, 1], 2));
+        let ctx = egui::Context::default();
+        let project = Project {
+            captions,
+            ..Default::default()
+        };
+        let mut lane = Timeline {
+            zoom: 100.,
+            fit: false,
+            ..Default::default()
+        };
+        let mut selected = 0;
+        let mut selection = Vec::new();
+        let mut monitor = Monitor::default();
+        let bin = Bin::default();
+        let mut frame = |events: Vec<Event>| {
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 500.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        lane.draw(
+                            ui,
+                            &project,
+                            &mut selected,
+                            &mut selection,
+                            &mut monitor,
+                            &bin,
+                        );
+                    });
+                },
+            );
+            (lane.selected_caption, monitor.position)
+        };
+        let pointer = |y, pressed| {
+            let pos = pos2(250., y);
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        };
+        frame(Vec::new());
+        frame(pointer(88., true));
+        let selected_row = frame(pointer(88., false));
+        assert_eq!(selected_row, (Some(1_000_000_000), 1_000_000_000));
+        frame(pointer(50., true));
+        let selected_row = frame(pointer(50., false));
+        assert_eq!(selected_row, (Some(0), 0));
     }
 
     #[test]

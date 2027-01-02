@@ -162,6 +162,72 @@ fn captions_appear_in_preview_and_export_at_the_same_time() -> Result<()> {
 }
 
 #[test]
+#[ignore = "Requires installed FFmpeg with subtitles filter and libx264"]
+fn overlapping_captions_remain_visible_in_preview_and_export() -> Result<()> {
+    let tools = Tools::discover()?;
+    let dir = tempfile::tempdir()?;
+    let project = Project::default()
+        .apply(Command::AddCaption(Caption {
+            at: 0,
+            end: 3_000_000_000,
+            text: "A".into(),
+        }))?
+        .apply(Command::AddCaption(Caption {
+            at: 1_000_000_000,
+            end: 2_000_000_000,
+            text: "B".into(),
+        }))?;
+    assert_eq!(project.duration(), 3_000_000_000);
+    let preview_at = |time| -> Result<usize> {
+        let slice = project.interval(time, time + 40_000_000)?;
+        let frames = receive(tools.preview(&slice, true)?)?;
+        ensure!(frames.len() == 1, "Missing caption preview frame");
+        Ok(frames[0].iter().filter(|byte| **byte > 50).count())
+    };
+    let single = preview_at(2_500_000_000)?;
+    let stacked = preview_at(1_500_000_000)?;
+    ensure!(
+        stacked > single + 20,
+        "Overlapping caption is missing in preview"
+    );
+    let target = dir.path().join("overlapping.mp4");
+    tools.render(
+        &project,
+        &opencuts_media::Settings {
+            width: 320,
+            height: 180,
+            tracks: vec![],
+            ..Default::default()
+        },
+        &target,
+    )?;
+    let sample = |time| -> Result<usize> {
+        let output = Process::new(tools.0.join("ffmpeg"))
+            .args(["-v", "error", "-ss", time, "-i"])
+            .arg(&target)
+            .args([
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "pipe:1",
+            ])
+            .output()?;
+        ensure!(output.status.success(), "Cannot sample caption export");
+        Ok(output.stdout.iter().filter(|byte| **byte > 50).count())
+    };
+    let exported_stacked = sample("1.5")?;
+    let exported_single = sample("2.5")?;
+    ensure!(
+        exported_stacked > exported_single + 20 && exported_single > 20,
+        "Overlapping caption or later long caption is missing in export"
+    );
+    Ok(())
+}
+
+#[test]
 #[ignore = "Requires installed FFmpeg tools and a software H.264 encoder"]
 fn rolling_edit_changes_preview_at_the_new_boundary() -> Result<()> {
     let tools = Tools::discover()?;

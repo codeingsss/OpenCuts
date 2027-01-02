@@ -2,7 +2,7 @@
 mod captions;
 mod markers;
 use anyhow::{Result, ensure};
-pub use captions::{Caption, parse_srt, to_srt};
+pub use captions::{Caption, composite_captions, parse_srt, to_srt};
 pub use markers::Marker;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -326,7 +326,13 @@ impl Project {
             .map(|(clip, start)| start.saturating_add(clip.end - clip.start))
             .max()
             .unwrap_or_default();
-        media.max(self.captions.last().map_or(0, |caption| caption.end))
+        media.max(
+            self.captions
+                .iter()
+                .map(|caption| caption.end)
+                .max()
+                .unwrap_or_default(),
+        )
     }
     /// Compute absolute starts in one pass. Useful to paint or render large timelines.
     pub fn clip_starts(&self) -> Vec<u64> {
@@ -406,7 +412,7 @@ impl Project {
             tracks: self.tracks,
             audio_tracks: self.audio_tracks.clone(),
             markers: markers::interval(&self.markers, start, end),
-            captions: captions::interval(&self.captions, start, end),
+            captions: captions::composite_captions(&self.captions, start, end)?,
             ..Default::default()
         };
         let starts = self.clip_starts();
@@ -1037,6 +1043,59 @@ mod tests {
         let project = project.apply(Command::RemoveCaption { at: replacement.at })?;
         assert!(project.captions.is_empty());
         assert_eq!(project.duration(), 0);
+        Ok(())
+    }
+    #[test]
+    fn overlapping_captions_use_the_latest_end_for_project_duration() -> Result<()> {
+        let project = Project::default()
+            .apply(Command::AddCaption(Caption {
+                at: 0,
+                end: 4_000_000_000,
+                text: "긴 자막".into(),
+            }))?
+            .apply(Command::AddCaption(Caption {
+                at: 1_000_000_000,
+                end: 2_000_000_000,
+                text: "짧은 자막".into(),
+            }))?;
+        assert_eq!(project.duration(), 4_000_000_000);
+        assert_eq!(
+            project.interval(0, 4_000_000_000)?.captions,
+            [
+                Caption {
+                    at: 0,
+                    end: 1_000_000_000,
+                    text: "긴 자막".into(),
+                },
+                Caption {
+                    at: 1_000_000_000,
+                    end: 2_000_000_000,
+                    text: "긴 자막\n짧은 자막".into(),
+                },
+                Caption {
+                    at: 2_000_000_000,
+                    end: 4_000_000_000,
+                    text: "긴 자막".into(),
+                },
+            ]
+        );
+        assert_eq!(
+            project.interval(1_500_000_000, 1_600_000_000)?.captions,
+            [Caption {
+                at: 0,
+                end: 100_000_000,
+                text: "긴 자막\n짧은 자막".into(),
+            }]
+        );
+        assert_eq!(
+            project
+                .interval(3_000_000_000, 4_000_000_000)?
+                .captions
+                .len(),
+            1
+        );
+        let restored: Project = serde_json::from_slice(&serde_json::to_vec(&project)?)?;
+        assert_eq!(restored.duration(), 4_000_000_000);
         Ok(())
     }
     #[test]
