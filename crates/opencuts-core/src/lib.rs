@@ -1,6 +1,8 @@
 //! Nonlinear timeline project model. All time values are nanoseconds.
+mod captions;
 mod markers;
 use anyhow::{Result, ensure};
+pub use captions::{Caption, parse_srt, to_srt};
 pub use markers::Marker;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -85,6 +87,9 @@ pub struct Project {
     /// Sequence markers in strictly increasing timeline nanoseconds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<Marker>,
+    /// Plain-text captions in strictly increasing start-time order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub captions: Vec<Caption>,
     /// Video lane controls. Old projects default every lane to visible and unlocked.
     #[serde(default, skip_serializing_if = "all_tracks_default")]
     pub tracks: [TrackState; 8],
@@ -127,6 +132,7 @@ impl Default for Project {
             version: 1,
             clips: vec![],
             markers: vec![],
+            captions: vec![],
             tracks: [TrackState::default(); 8],
             audio_tracks: vec![],
         }
@@ -156,6 +162,19 @@ pub enum Command {
     RemoveMarker {
         at: u64,
     },
+    /// Add a caption to the video timeline. Times are integer nanoseconds.
+    AddCaption(Caption),
+    /// Replace the caption starting at `from`, including its time and text.
+    UpdateCaption {
+        from: u64,
+        caption: Caption,
+    },
+    /// Remove the caption starting at an absolute timeline time.
+    RemoveCaption {
+        at: u64,
+    },
+    /// Import multiple captions as one undoable edit. Existing captions remain.
+    AddCaptions(Vec<Caption>),
     Remove(usize),
     /// Remove a set of clips in one undoable edit.
     RemoveMany(Vec<usize>),
@@ -295,16 +314,19 @@ impl Project {
                     .ok_or_else(|| anyhow::anyhow!("Sequence too long"))?,
             );
         }
+        captions::validate(&self.captions)?;
         Ok(())
     }
     /// Total duration in nanoseconds of a validated project.
     pub fn duration(&self) -> u64 {
-        self.clips
+        let media = self
+            .clips
             .iter()
             .zip(self.clip_starts())
             .map(|(clip, start)| start.saturating_add(clip.end - clip.start))
             .max()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        media.max(self.captions.last().map_or(0, |caption| caption.end))
     }
     /// Compute absolute starts in one pass. Useful to paint or render large timelines.
     pub fn clip_starts(&self) -> Vec<u64> {
@@ -384,6 +406,7 @@ impl Project {
             tracks: self.tracks,
             audio_tracks: self.audio_tracks.clone(),
             markers: markers::interval(&self.markers, start, end),
+            captions: captions::interval(&self.captions, start, end),
             ..Default::default()
         };
         let starts = self.clip_starts();
@@ -423,6 +446,21 @@ impl Project {
             }
             Command::RemoveMarker { at } => {
                 markers::remove(&mut next.markers, at)?;
+            }
+            Command::AddCaption(caption) => {
+                captions::add(&mut next.captions, caption)?;
+            }
+            Command::UpdateCaption { from, caption } => {
+                captions::update(&mut next.captions, from, caption)?;
+            }
+            Command::RemoveCaption { at } => {
+                captions::remove(&mut next.captions, at)?;
+            }
+            Command::AddCaptions(imported) => {
+                ensure!(!imported.is_empty(), "No captions to import");
+                for caption in imported {
+                    captions::add(&mut next.captions, caption)?;
+                }
             }
             Command::AudioAdjust {
                 index,
@@ -964,6 +1002,43 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn captions_use_precise_time_and_survive_slice_and_edits() -> Result<()> {
+        let old: Project = serde_json::from_str(r#"{"version":1,"clips":[]}"#)?;
+        assert!(old.captions.is_empty());
+        let first = Caption {
+            at: 500_000_000,
+            end: 1_500_000_000,
+            text: "첫 자막".into(),
+        };
+        let project = old.apply(Command::AddCaption(first.clone()))?;
+        assert_eq!(project.duration(), 1_500_000_000);
+        assert_eq!(
+            project.interval(1_000_000_000, 1_500_000_000)?.captions,
+            [Caption {
+                at: 0,
+                end: 500_000_000,
+                text: first.text.clone()
+            }]
+        );
+        assert!(project.apply(Command::AddCaption(first.clone())).is_err());
+        assert_eq!(project.captions, std::slice::from_ref(&first));
+        let replacement = Caption {
+            at: 600_000_000,
+            end: 2_000_000_000,
+            text: "수정".into(),
+        };
+        let project = project.apply(Command::UpdateCaption {
+            from: first.at,
+            caption: replacement.clone(),
+        })?;
+        assert_eq!(project.captions, std::slice::from_ref(&replacement));
+        assert_eq!(project.duration(), 2_000_000_000);
+        let project = project.apply(Command::RemoveCaption { at: replacement.at })?;
+        assert!(project.captions.is_empty());
+        assert_eq!(project.duration(), 0);
+        Ok(())
+    }
     #[test]
     fn stream_edits_are_independent_and_legacy_clips_load() -> Result<()> {
         let legacy = serde_json::json!({

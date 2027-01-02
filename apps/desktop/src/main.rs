@@ -28,7 +28,7 @@ struct OpenedProject {
     recovery_warning: Option<String>,
 }
 enum Event {
-    Open(OpenedProject),
+    Open(Box<OpenedProject>),
     Edited(Project),
     Info(String),
     Ready(Vec<String>, Vec<PathBuf>),
@@ -69,6 +69,7 @@ struct Editor {
     shortcuts: shortcuts::Shortcuts,
     shortcuts_open: bool,
     marker_draft: Option<(u64, String)>,
+    caption_draft: Option<(u64, opencuts_core::Caption)>,
 }
 
 impl Editor {
@@ -113,7 +114,7 @@ impl Editor {
                     recent,
                     recovery,
                     recovery_warning,
-                } = opened;
+                } = *opened;
                 self.autosave.reset();
                 self.recovery_offer = recovery;
                 self.home.active = true;
@@ -125,6 +126,7 @@ impl Editor {
                 self.focus_mode = false;
                 self.lane = Default::default();
                 self.marker_draft = None;
+                self.caption_draft = None;
                 self.media = bin::Bin::default();
                 self.project = project;
                 self.monitor.reset(0);

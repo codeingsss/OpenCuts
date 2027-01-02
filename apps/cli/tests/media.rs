@@ -1,5 +1,5 @@
 use anyhow::{Result, ensure};
-use opencuts_core::{Command, Project, TrackState};
+use opencuts_core::{Caption, Command, Project, TrackState};
 use opencuts_media::{Tools, preview::Pipe};
 use opencuts_project::{load, save};
 use std::{process::Command as Process, sync::mpsc::RecvTimeoutError, time::Duration};
@@ -44,6 +44,120 @@ fn project_round_trip() -> Result<()> {
     assert_eq!(load(&path)?, p);
     std::fs::write(&path, r#"{"version":99,"clips":[]}"#)?;
     assert!(load(&path).is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires installed FFmpeg with subtitles filter and libx264"]
+fn captions_appear_in_preview_and_export_at_the_same_time() -> Result<()> {
+    let tools = Tools::discover()?;
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("black.mp4");
+    ensure!(
+        Process::new(tools.0.join("ffmpeg"))
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=320x180:r=30:d=2",
+                "-c:v",
+                "libx264"
+            ])
+            .arg(&source)
+            .status()?
+            .success(),
+        "Fixture failed"
+    );
+    let project = Project::default()
+        .apply(Command::Append(tools.probe(&source)?))?
+        .apply(Command::AddCaption(Caption {
+            at: 500_000_000,
+            end: 1_500_000_000,
+            text: "OpenCuts 자막".into(),
+        }))?;
+    let stored = dir.path().join("captions.ocproject");
+    save(&project, &stored)?;
+    assert_eq!(load(&stored)?, project);
+    let preview = receive(tools.preview(&project, false)?)?;
+    assert_eq!(preview.len(), 60);
+    let active = preview[30].iter().filter(|byte| **byte > 50).count();
+    assert!(active > 100, "Caption missing in preview");
+    assert!(preview[5].iter().filter(|byte| **byte > 50).count() < 10);
+    let target = dir.path().join("captioned.mp4");
+    tools.render(
+        &project,
+        &opencuts_media::Settings {
+            width: 320,
+            height: 180,
+            tracks: vec![],
+            ..Default::default()
+        },
+        &target,
+    )?;
+    let frame = Process::new(tools.0.join("ffmpeg"))
+        .args(["-v", "error", "-ss", "1", "-i"])
+        .arg(&target)
+        .args([
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ])
+        .output()?;
+    ensure!(frame.status.success(), "Cannot sample captioned export");
+    assert!(frame.stdout.iter().filter(|byte| **byte > 50).count() > 20);
+    let plain_target = dir.path().join("without-captions.mp4");
+    tools.render(
+        &project,
+        &opencuts_media::Settings {
+            width: 320,
+            height: 180,
+            tracks: vec![],
+            burn_captions: false,
+            ..Default::default()
+        },
+        &plain_target,
+    )?;
+    let plain = Process::new(tools.0.join("ffmpeg"))
+        .args(["-v", "error", "-ss", "1", "-i"])
+        .arg(&plain_target)
+        .args([
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ])
+        .output()?;
+    ensure!(plain.status.success(), "Cannot sample plain export");
+    assert!(plain.stdout.iter().filter(|byte| **byte > 50).count() < 10);
+    let caption_only = Project::default().apply(Command::AddCaption(Caption {
+        at: 0,
+        end: 1_000_000_000,
+        text: "자막만 있는 프로젝트".into(),
+    }))?;
+    let only_frame = receive(tools.preview(&caption_only, true)?)?;
+    assert_eq!(only_frame.len(), 1);
+    assert!(only_frame[0].iter().filter(|byte| **byte > 50).count() > 100);
+    let only_target = dir.path().join("caption-only.mp4");
+    tools.render(
+        &caption_only,
+        &opencuts_media::Settings {
+            width: 320,
+            height: 180,
+            tracks: vec![],
+            ..Default::default()
+        },
+        &only_target,
+    )?;
+    assert!(only_target.is_file());
     Ok(())
 }
 

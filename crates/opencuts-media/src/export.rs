@@ -1,6 +1,12 @@
 use super::*;
 use opencuts_core::{MediaKind, Project};
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempDir};
+
+pub(crate) struct Sequence {
+    pub(crate) command: Command,
+    // Keep the generated SubRip file alive until FFmpeg finishes reading it.
+    pub(crate) _subtitle_dir: Option<TempDir>,
+}
 
 /// Apply clip geometry after fitting the source to the output canvas.
 fn geometry(a: opencuts_core::Adjust, w: u32, h: u32) -> String {
@@ -97,7 +103,7 @@ impl Tools {
         video: bool,
         audio: &[usize],
         monitor_mix: bool,
-    ) -> Result<Command> {
+    ) -> Result<Sequence> {
         ensure!(
             !monitor_mix || !audio.is_empty(),
             "Monitor mix needs audio tracks"
@@ -225,6 +231,10 @@ impl Tools {
                 ));
                 base = next;
             }
+            if s.burn_captions && !p.captions.is_empty() {
+                graph.push_str(&format!("[{base}]subtitles=filename=captions.srt[vsub];"));
+                base = "vsub".to_owned();
+            }
             graph.push_str(&format!("[{base}]fps={},format={}[video]", s.fps, s.pixel));
         }
         if graph.ends_with(';') {
@@ -252,8 +262,22 @@ impl Tools {
                 graph.push_str(&format!(";{inputs}amix=inputs={}:duration=longest:normalize=0,atrim=end_sample={total_samples},asetpts=PTS-STARTPTS[monitor_mix]",audio.len()));
             }
         }
+        let subtitle_dir = if video && s.burn_captions && !p.captions.is_empty() {
+            let dir = tempfile::tempdir()?;
+            std::fs::write(
+                dir.path().join("captions.srt"),
+                opencuts_core::to_srt(&p.captions),
+            )?;
+            cmd.current_dir(dir.path());
+            Some(dir)
+        } else {
+            None
+        };
         cmd.args(["-filter_complex", &graph]);
-        Ok(cmd)
+        Ok(Sequence {
+            command: cmd,
+            _subtitle_dir: subtitle_dir,
+        })
     }
 
     /// Backward compatible preset.
@@ -277,7 +301,7 @@ impl Tools {
             p
         };
         p.validate()?;
-        ensure!(!p.clips.is_empty(), "Empty sequence");
+        ensure!(p.duration() > 0, "Empty sequence");
         ensure!(!target.exists(), "Choose a new output path");
         let ext = target
             .extension()
@@ -316,11 +340,12 @@ impl Tools {
         {
             self.test_device(s)?;
         }
-        let mut cmd = self.sequence(p, s, video, audio, false)?;
+        let mut sequence = self.sequence(p, s, video, audio, false)?;
+        let cmd = &mut sequence.command;
 
         if video {
             cmd.args(["-map", "[video]"]);
-            s.video_args(&mut cmd);
+            s.video_args(cmd);
         }
         for (j, track) in audio.iter().enumerate() {
             let name = p
@@ -354,7 +379,7 @@ impl Tools {
             .unwrap_or_else(|| Path::new("."));
         let file = NamedTempFile::new_in(folder)?;
         let mux = if ext == "mkv" { "matroska" } else { &ext };
-        checked(cmd.args(["-f",mux,"-y"]).arg(file.path()).output()?).with_context(||format!("Cannot encode {ext}. Check device, color metadata and rates. Try MP4 libx264 yuv420p, Source color, 48000 Hz"))?;
+        checked(cmd.args(["-f",mux,"-y"]).arg(file.path().canonicalize()?).output()?).with_context(||format!("Cannot encode {ext}. Check device, color metadata and rates. Try MP4 libx264 yuv420p, Source color, 48000 Hz"))?;
         let report = checked(
             self.tool("ffprobe")
                 .args([

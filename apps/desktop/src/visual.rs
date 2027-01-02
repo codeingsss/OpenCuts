@@ -7,6 +7,7 @@ use std::{io::Write, path::PathBuf, time::Duration};
 #[derive(Default)]
 pub struct Capture {
     frames: u8,
+    waiting_frames: u16,
     requested: bool,
     autosave_triggered: bool,
 }
@@ -125,6 +126,16 @@ impl Editor {
                         }
                     }
                 }
+                "caption" if !self.project.captions.is_empty() => {
+                    self.lane.selected_caption = self.project.captions.first().map(|item| item.at);
+                    self.selection.clear();
+                    if let Some(caption) = self.project.captions.first() {
+                        let target = caption.at.saturating_add(300_000_000).min(caption.end - 1);
+                        if self.monitor.position != target {
+                            self.monitor.reset(target);
+                        }
+                    }
+                }
                 "splitall" => {
                     self.selected = 0;
                     self.selection = vec![0];
@@ -179,6 +190,12 @@ impl Editor {
             || self.monitor.snapshot().is_some() && media_ready
         {
             self.capture.frames = self.capture.frames.saturating_add(1);
+        } else {
+            self.capture.waiting_frames = self.capture.waiting_frames.saturating_add(1);
+            if self.capture.waiting_frames >= 200 {
+                eprintln!("Visual capture timed out waiting for preview or media");
+                self.capture.frames = 6;
+            }
         }
         if self.capture.frames >= 6 && !self.capture.requested {
             self.capture.requested = true;

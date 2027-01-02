@@ -52,6 +52,14 @@ impl Panel {
                     for (label,value) in [("형식",ext.to_uppercase()),("구간",format!("{:.3} s",length as f64/1e9))]{
                       ui.horizontal(|ui|{crate::skin::muted(ui,label);ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{ui.label(value);});});
                     }
+                    if !p.captions.is_empty() && !Settings::candidates(ext).is_empty() {
+                        ui.horizontal(|ui| {
+                            crate::skin::muted(ui, "자막");
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(if s.burn_captions { "영상에 합성" } else { "제외" });
+                            });
+                        });
+                    }
                     if !Settings::candidates(ext).is_empty(){
                      ui.separator();
                      ui.label(egui::RichText::new(format!("{} × {}",s.width,s.height)).size(22.).color(crate::skin::MINT));
@@ -86,6 +94,9 @@ impl Panel {
                 crate::skin::title(ui,if Settings::candidates(ext).is_empty(){"오디오 설정"}else{"영상 설정"});
                 let candidates = Settings::candidates(ext);
                 if !candidates.is_empty() {
+                    if !p.captions.is_empty() {
+                        ui.checkbox(&mut s.burn_captions, "자막을 영상에 합성");
+                    }
                     let available: Vec<_> = candidates
                         .iter()
                         .copied()

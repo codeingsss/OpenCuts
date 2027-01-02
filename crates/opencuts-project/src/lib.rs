@@ -22,6 +22,16 @@ pub fn save(p: &Project, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Export validated captions as UTF-8 SubRip to a fresh path, without replacing files.
+pub fn save_srt(p: &Project, path: &Path) -> Result<()> {
+    p.validate()?;
+    ensure!(path.extension().is_some_and(|v| v == "srt"), "Use .srt");
+    ensure!(!p.captions.is_empty(), "No captions to export");
+    let data = opencuts_core::to_srt(&p.captions);
+    stage(path, data.as_bytes())?.persist_noclobber(path)?;
+    Ok(())
+}
+
 fn stage(path: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
     let folder = path
         .parent()
@@ -141,6 +151,31 @@ fn legacy_project_file_opens_and_saves_new_markers() -> Result<()> {
         fs::read_dir(dir.path().join(".opencuts-backups"))?.count(),
         1
     );
+    Ok(())
+}
+
+#[test]
+fn legacy_project_file_opens_and_saves_captions() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("legacy-captions.ocproject");
+    fs::write(&path, br#"{"version":1,"clips":[]}"#)?;
+    let (project, original) = snapshot(&path)?;
+    assert!(project.captions.is_empty());
+    let caption = opencuts_core::Caption {
+        at: 0,
+        end: 1_000_000_000,
+        text: "안녕하세요".into(),
+    };
+    let edited = project.apply(opencuts_core::Command::AddCaption(caption.clone()))?;
+    update(&edited, &path, &original)?;
+    assert_eq!(load(&path)?.captions, [caption]);
+    let srt_path = dir.path().join("captions.srt");
+    save_srt(&edited, &srt_path)?;
+    assert_eq!(
+        opencuts_core::parse_srt(&fs::read_to_string(&srt_path)?)?,
+        edited.captions
+    );
+    assert!(save_srt(&edited, &srt_path).is_err());
     Ok(())
 }
 

@@ -1,9 +1,9 @@
 use crate::{Editor, Event, bin::name, monitor::MonitorAudio, shortcuts::Action, skin::*};
 use anyhow::ensure;
 use eframe::egui::{self, Align, Button, Layout, RichText, vec2};
-use opencuts_core::{Command, MediaKind};
+use opencuts_core::{Caption, Command, MediaKind, parse_srt};
 use opencuts_media::Tools;
-use opencuts_project::save;
+use opencuts_project::{save, save_srt};
 use rfd::FileDialog;
 use std::path::PathBuf;
 
@@ -53,12 +53,20 @@ impl Editor {
             self.autosave.changed();
             self.media.sync(&self.project);
             self.marker_draft = None;
+            self.caption_draft = None;
             if self
                 .lane
                 .selected_marker
                 .is_some_and(|at| !self.project.markers.iter().any(|marker| marker.at == at))
             {
                 self.lane.selected_marker = None;
+            }
+            if self
+                .lane
+                .selected_caption
+                .is_some_and(|at| !self.project.captions.iter().any(|caption| caption.at == at))
+            {
+                self.lane.selected_caption = None;
             }
         }
     }
@@ -110,6 +118,58 @@ impl Editor {
             self.selection.clear();
             self.monitor
                 .seek(marker.at.min(self.project.duration().saturating_sub(1)));
+        }
+    }
+    fn add_caption(&mut self) {
+        let at = self.monitor.position.min(self.project.duration());
+        let end = at.saturating_add(2_000_000_000);
+        if !self.project.captions.iter().any(|caption| caption.at == at) {
+            self.edit(Command::AddCaption(Caption {
+                at,
+                end,
+                text: "새 자막".into(),
+            }));
+        }
+        if self.project.captions.iter().any(|caption| caption.at == at) {
+            self.lane.selected_caption = Some(at);
+            self.lane.selected_marker = None;
+            self.caption_draft = None;
+            self.selection.clear();
+            self.monitor.seek(at);
+        }
+    }
+    fn remove_selected_caption(&mut self) {
+        if let Some(at) = self.lane.selected_caption {
+            self.edit(Command::RemoveCaption { at });
+            if !self.project.captions.iter().any(|caption| caption.at == at) {
+                self.lane.selected_caption = None;
+                self.caption_draft = None;
+            }
+        }
+    }
+    fn import_srt(&mut self, ctx: &egui::Context) {
+        if let Some(path) = FileDialog::new().add_filter("SubRip", &["srt"]).pick_file() {
+            let project = self.project.clone();
+            self.task(ctx, move || {
+                let input = std::fs::read_to_string(&path)?;
+                let captions = parse_srt(&input)?;
+                Ok(Event::Edited(
+                    project.apply(Command::AddCaptions(captions))?,
+                ))
+            });
+        }
+    }
+    fn export_srt(&mut self, ctx: &egui::Context) {
+        if let Some(path) = FileDialog::new()
+            .add_filter("SubRip", &["srt"])
+            .set_file_name("captions.srt")
+            .save_file()
+        {
+            let project = self.project.clone();
+            self.task(ctx, move || {
+                save_srt(&project, &path)?;
+                Ok(Event::Info(format!("자막 저장 완료  {}", path.display())))
+            });
         }
     }
     fn top(&mut self, ui: &mut egui::Ui) {
@@ -270,6 +330,50 @@ impl Editor {
                     self.remove_selected_marker();
                     ui.close_menu();
                 }
+                ui.separator();
+                if ui
+                    .add_enabled(
+                        ready,
+                        Button::new(format!(
+                            "자막 추가   {}",
+                            self.shortcuts.binding(Action::AddCaption).display()
+                        )),
+                    )
+                    .clicked()
+                {
+                    self.add_caption();
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(
+                        ready && self.lane.selected_caption.is_some(),
+                        Button::new(format!(
+                            "선택 자막 삭제   {}",
+                            self.shortcuts.binding(Action::RemoveCaption).display()
+                        )),
+                    )
+                    .clicked()
+                {
+                    self.remove_selected_caption();
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(ready, Button::new("SRT 자막 가져오기…"))
+                    .clicked()
+                {
+                    self.import_srt(&ctx);
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(
+                        ready && !self.project.captions.is_empty(),
+                        Button::new("SRT 자막 내보내기…"),
+                    )
+                    .clicked()
+                {
+                    self.export_srt(&ctx);
+                    ui.close_menu();
+                }
             });
             if self.pending.is_none()
                 && (ui
@@ -312,7 +416,7 @@ impl Editor {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add_enabled(
-                        !self.project.clips.is_empty(),
+                        self.project.duration() > 0,
                         primary(&format!(
                             "\u{b0b4}\u{bcf4}\u{b0b4}\u{ae30}  {}",
                             self.shortcuts.binding(Action::Export).display()
@@ -383,6 +487,72 @@ impl Editor {
     fn inspector(&mut self, ui: &mut egui::Ui) {
         title(ui, "속성");
         ui.separator();
+        if let Some(at) = self.lane.selected_caption {
+            if let Some(caption) = self
+                .project
+                .captions
+                .iter()
+                .find(|caption| caption.at == at)
+            {
+                let original = caption.clone();
+                if self.caption_draft.as_ref().map(|(time, _)| *time) != Some(at) {
+                    self.caption_draft = Some((at, original.clone()));
+                }
+                ui.heading("자막");
+                ui.colored_label(MINT, RichText::new(clock(at)).monospace());
+                ui.add_space(8.);
+                if let Some((_, draft)) = &mut self.caption_draft {
+                    ui.label("내용");
+                    ui.add_sized(
+                        [ui.available_width(), 100.],
+                        egui::TextEdit::multiline(&mut draft.text),
+                    );
+                    for (label, time) in [("시작", &mut draft.at), ("종료", &mut draft.end)] {
+                        let mut seconds = *time as f64 / 1e9;
+                        ui.horizontal(|ui| {
+                            muted(ui, label);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut seconds)
+                                            .range(0.0..=86_400.0)
+                                            .speed(0.05)
+                                            .suffix(" s")
+                                            .max_decimals(3),
+                                    )
+                                    .changed()
+                                {
+                                    *time = (seconds * 1e9).round() as u64;
+                                }
+                            });
+                        });
+                    }
+                }
+                let changed = self
+                    .caption_draft
+                    .as_ref()
+                    .is_some_and(|(_, draft)| *draft != original);
+                if ui.add_enabled(changed, Button::new("자막 저장")).clicked()
+                    && let Some((_, updated)) = &self.caption_draft
+                {
+                    let updated = updated.clone();
+                    self.edit(Command::UpdateCaption {
+                        from: at,
+                        caption: updated.clone(),
+                    });
+                    if self.project.captions.iter().any(|item| item == &updated) {
+                        self.lane.selected_caption = Some(updated.at);
+                        self.caption_draft = None;
+                    }
+                }
+                if ui.button("자막 삭제").clicked() {
+                    self.remove_selected_caption();
+                }
+                return;
+            }
+            self.lane.selected_caption = None;
+            self.caption_draft = None;
+        }
         if let Some(at) = self.lane.selected_marker {
             if let Some(marker) = self.project.markers.iter().find(|marker| marker.at == at) {
                 let original = marker.label.clone();
@@ -985,6 +1155,16 @@ impl Editor {
             {
                 self.add_marker();
             }
+            if ui
+                .button("자막 +")
+                .on_hover_text(format!(
+                    "재생 헤드에 자막 추가   {}",
+                    self.shortcuts.binding(Action::AddCaption).display()
+                ))
+                .clicked()
+            {
+                self.add_caption();
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.lane.controls(ui, &self.shortcuts);
             });
@@ -1041,6 +1221,12 @@ impl Editor {
         }
         if !busy && !self.shortcuts_open && self.shortcut_pressed(ctx, Action::RemoveMarker) {
             self.remove_selected_marker();
+        }
+        if !busy && !self.shortcuts_open && self.shortcut_pressed(ctx, Action::AddCaption) {
+            self.add_caption();
+        }
+        if !busy && !self.shortcuts_open && self.shortcut_pressed(ctx, Action::RemoveCaption) {
+            self.remove_selected_caption();
         }
         if !busy && !self.shortcuts_open && self.shortcut_pressed(ctx, Action::PreviousMarker) {
             self.jump_marker(false);
@@ -1100,7 +1286,7 @@ impl Editor {
         if !busy && self.shortcut_pressed(ctx, Action::Import) {
             self.pick(ctx);
         }
-        if !busy && !self.project.clips.is_empty() && self.shortcut_pressed(ctx, Action::Export) {
+        if !busy && self.project.duration() > 0 && self.shortcut_pressed(ctx, Action::Export) {
             self.output.open = true;
         }
         if !busy && self.shortcut_pressed(ctx, Action::ToggleMediaPanel) {
@@ -1335,6 +1521,43 @@ mod shortcut_tests {
     use super::*;
     use eframe::egui::{Event, Key, Modifiers, Pos2, RawInput, Rect};
     use opencuts_core::{Adjust, Clip, Marker, Project};
+
+    #[test]
+    fn caption_shortcuts_add_and_remove_from_project() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::default();
+        editor.monitor.position = 500_000_000;
+        let press = |editor: &mut Editor, shift| {
+            let modifiers = Modifiers {
+                ctrl: true,
+                command: true,
+                shift,
+                ..Default::default()
+            };
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 900.))),
+                    modifiers,
+                    events: vec![Event::Key {
+                        key: Key::T,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    ..Default::default()
+                },
+                |ctx| editor.workspace(ctx),
+            );
+        };
+        press(&mut editor, false);
+        assert_eq!(editor.project.captions.len(), 1);
+        assert_eq!(editor.project.captions[0].at, 0);
+        assert_eq!(editor.lane.selected_caption, Some(0));
+        press(&mut editor, true);
+        assert!(editor.project.captions.is_empty());
+        assert_eq!(editor.undo.len(), 2);
+    }
 
     #[test]
     fn keyboard_selection_expands_and_clears_in_the_editor() {
@@ -1641,6 +1864,60 @@ mod shortcut_tests {
             },
         ]);
         assert_eq!(editor.project.markers[0].label, "새 이름");
+        assert_eq!(editor.undo.len(), 1);
+    }
+
+    #[test]
+    fn caption_inspector_save_button_updates_project_caption() {
+        let ctx = egui::Context::default();
+        crate::skin::apply(&ctx);
+        let mut editor = Editor::default();
+        editor.home.active = true;
+        let original = Caption {
+            at: 500_000_000,
+            end: 1_500_000_000,
+            text: "이전 자막".into(),
+        };
+        editor.project.captions = vec![original.clone()];
+        editor.lane.selected_caption = Some(original.at);
+        editor.caption_draft = Some((
+            original.at,
+            Caption {
+                text: "새 자막".into(),
+                ..original
+            },
+        ));
+        let mut frame = |events| {
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 900.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| editor.workspace(ctx),
+            );
+        };
+        let pos = Pos2::new(1080., 370.);
+        frame(vec![]);
+        frame(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        frame(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        assert_eq!(editor.project.captions[0].text, "새 자막");
         assert_eq!(editor.undo.len(), 1);
     }
 

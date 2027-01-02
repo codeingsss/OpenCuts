@@ -1,4 +1,5 @@
 //! Bounded raw preview streams driven by the same FFmpeg sequence as export.
+use super::export::Sequence;
 use super::*;
 use opencuts_core::Project;
 use std::io::{ErrorKind, Read};
@@ -18,6 +19,7 @@ pub fn timestamp(frame: u64) -> u64 {
 pub struct Pipe {
     child: Child,
     pub blocks: Receiver<Result<Vec<u8>>>,
+    _subtitle_dir: Option<tempfile::TempDir>,
 }
 impl Drop for Pipe {
     fn drop(&mut self) {
@@ -40,8 +42,12 @@ fn read_block(r: &mut impl Read, n: usize) -> Result<Option<Vec<u8>>> {
     Ok((offset > 0).then_some(buf))
 }
 impl Pipe {
-    fn start(mut cmd: Command, block: usize) -> Result<Self> {
-        let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    fn start(mut sequence: Sequence, block: usize) -> Result<Self> {
+        let mut child = sequence
+            .command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
         let mut stdout = child.stdout.take().context("Missing preview output")?;
         let mut stderr = child.stderr.take().context("Missing decoder log")?;
         let (tx, blocks) = mpsc::sync_channel(2);
@@ -74,14 +80,18 @@ impl Pipe {
                 let _ = out.send(error);
             }
         });
-        Ok(Self { child, blocks: rx })
+        Ok(Self {
+            child,
+            blocks: rx,
+            _subtitle_dir: sequence._subtitle_dir,
+        })
     }
 }
 impl Tools {
     /// Decode RGB24 frames from a validated timeline. Single-frame seeks exit immediately.
     pub fn preview(&self, p: &Project, still: bool) -> Result<Pipe> {
         p.validate()?;
-        ensure!(!p.clips.is_empty(), "Empty preview");
+        ensure!(p.duration() > 0, "Empty preview");
         let s = Settings {
             width: SIZE[0] as u32,
             height: SIZE[1] as u32,
@@ -89,23 +99,25 @@ impl Tools {
             pixel: "rgb24".into(),
             ..Default::default()
         };
-        let mut cmd = self.sequence(p, &s, true, &[], false)?;
-        cmd.args(["-map", "[video]"]);
+        let mut sequence = self.sequence(p, &s, true, &[], false)?;
+        sequence.command.args(["-map", "[video]"]);
         if still {
-            cmd.args(["-frames:v", "1"]);
+            sequence.command.args(["-frames:v", "1"]);
         }
-        cmd.args(["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]);
-        Pipe::start(cmd, SIZE[0] * SIZE[1] * 3)
+        sequence
+            .command
+            .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]);
+        Pipe::start(sequence, SIZE[0] * SIZE[1] * 3)
     }
     /// Decode an audio ordinal to stereo signed 16-bit little-endian PCM at 48 kHz.
     pub fn monitor(&self, p: &Project, track: usize) -> Result<Pipe> {
         p.validate()?;
         ensure!(!p.clips.is_empty(), "Empty preview");
-        let mut cmd = self.sequence(p, &Settings::default(), false, &[track], false)?;
-        cmd.args([
+        let mut sequence = self.sequence(p, &Settings::default(), false, &[track], false)?;
+        sequence.command.args([
             "-map", "[out0]", "-f", "s16le", "-ac", "2", "-ar", "48000", "pipe:1",
         ]);
-        Pipe::start(cmd, 48000 * 4 / RATE as usize)
+        Pipe::start(sequence, 48000 * 4 / RATE as usize)
     }
 
     /// Decode all project audio stream ordinals as one stereo 48 kHz monitor mix.
@@ -121,8 +133,8 @@ impl Tools {
             .unwrap_or(0);
         ensure!(count > 0, "No audio streams to mix");
         let tracks = (0..count).collect::<Vec<_>>();
-        let mut cmd = self.sequence(p, &Settings::default(), false, &tracks, true)?;
-        cmd.args([
+        let mut sequence = self.sequence(p, &Settings::default(), false, &tracks, true)?;
+        sequence.command.args([
             "-map",
             "[monitor_mix]",
             "-f",
@@ -133,6 +145,6 @@ impl Tools {
             "48000",
             "pipe:1",
         ]);
-        Pipe::start(cmd, 48000 * 4 / RATE as usize)
+        Pipe::start(sequence, 48000 * 4 / RATE as usize)
     }
 }

@@ -22,7 +22,11 @@ impl Tools {
     /// Explicit offline override or private Windows installation.
     pub fn discover() -> Result<Self> {
         if let Some(dir) = std::env::var_os("OPENCUTS_BIN") {
-            return Ok(Self(dir.into()));
+            let dir = PathBuf::from(dir)
+                .canonicalize()
+                .context("Invalid OPENCUTS_BIN folder")?;
+            ensure!(dir.is_dir(), "OPENCUTS_BIN must be a folder");
+            return Ok(Self(dir));
         }
         #[cfg(windows)]
         {

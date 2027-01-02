@@ -29,6 +29,8 @@ pub enum Action {
     ClearSelection,
     AddMarker,
     RemoveMarker,
+    AddCaption,
+    RemoveCaption,
     PreviousMarker,
     NextMarker,
     FocusPreview,
@@ -62,7 +64,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Self; 54] = [
+    pub const ALL: [Self; 56] = [
         Self::NewProject,
         Self::Save,
         Self::SaveCopy,
@@ -87,6 +89,8 @@ impl Action {
         Self::ClearSelection,
         Self::AddMarker,
         Self::RemoveMarker,
+        Self::AddCaption,
+        Self::RemoveCaption,
         Self::PreviousMarker,
         Self::NextMarker,
         Self::FocusPreview,
@@ -145,6 +149,8 @@ impl Action {
             Self::ClearSelection => "클립 선택 해제",
             Self::AddMarker => "재생 헤드에 마커 추가",
             Self::RemoveMarker => "선택한 마커 삭제",
+            Self::AddCaption => "재생 헤드에 자막 추가",
+            Self::RemoveCaption => "선택한 자막 삭제",
             Self::PreviousMarker => "이전 마커로 이동",
             Self::NextMarker => "다음 마커로 이동",
             Self::FocusPreview => "미리보기 집중",
@@ -208,6 +214,9 @@ impl Binding {
     }
 
     pub fn display(&self) -> String {
+        if self.key.is_empty() {
+            return "미지정".into();
+        }
         let mut parts = Vec::new();
         if self.command {
             parts.push(if cfg!(target_os = "macos") {
@@ -331,6 +340,16 @@ impl Default for Shortcuts {
                     },
                 ),
                 (AddMarker, Binding::new("M", true)),
+                (AddCaption, Binding::new("T", true)),
+                (
+                    RemoveCaption,
+                    Binding {
+                        key: "T".into(),
+                        command: true,
+                        shift: true,
+                        alt: false,
+                    },
+                ),
                 (
                     RemoveMarker,
                     Binding {
@@ -463,14 +482,24 @@ impl Shortcuts {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        shortcuts.complete_defaults();
+        shortcuts
+    }
+
+    fn complete_defaults(&mut self) {
         let defaults = Self::default();
         for action in Action::ALL {
-            shortcuts
-                .bindings
-                .entry(action)
-                .or_insert_with(|| defaults.binding(action).clone());
+            if self.bindings.contains_key(&action) {
+                continue;
+            }
+            let candidate = defaults.binding(action).clone();
+            let binding = if self.bindings.values().any(|value| *value == candidate) {
+                Binding::default()
+            } else {
+                candidate
+            };
+            self.bindings.insert(action, binding);
         }
-        shortcuts
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
@@ -565,7 +594,9 @@ impl Shortcuts {
                         let mut conflicts = Vec::new();
                         for (index, action) in Action::ALL.iter().enumerate() {
                             for other in &Action::ALL[index + 1..] {
-                                if self.binding(*action) == self.binding(*other) {
+                                if !self.binding(*action).key.is_empty()
+                                    && self.binding(*action) == self.binding(*other)
+                                {
                                     conflicts.push((*action, *other));
                                 }
                             }
@@ -680,6 +711,11 @@ mod tests {
             "Ctrl+Shift+A"
         );
         assert_eq!(shortcuts.binding(Action::AddMarker).display(), "Ctrl+M");
+        assert_eq!(shortcuts.binding(Action::AddCaption).display(), "Ctrl+T");
+        assert_eq!(
+            shortcuts.binding(Action::RemoveCaption).display(),
+            "Ctrl+Shift+T"
+        );
         assert_eq!(
             shortcuts.binding(Action::RemoveMarker).display(),
             "Ctrl+Shift+M"
@@ -775,5 +811,20 @@ mod tests {
         let duplicate = shortcuts.binding(Action::PreviousClip).clone();
         assert!(shortcuts.bind(Action::NextClip, duplicate).is_err());
         assert_eq!(shortcuts.binding(Action::NextClip), &original);
+    }
+
+    #[test]
+    fn old_custom_shortcut_is_kept_when_a_new_default_would_conflict() {
+        let mut shortcuts = Shortcuts::default();
+        let new_default = shortcuts.binding(Action::AddCaption).clone();
+        shortcuts.bindings.remove(&Action::AddCaption);
+        shortcuts.bindings.insert(Action::Save, new_default.clone());
+        shortcuts.complete_defaults();
+        assert_eq!(shortcuts.binding(Action::Save), &new_default);
+        assert_eq!(shortcuts.binding(Action::AddCaption).display(), "미지정");
+        assert_eq!(
+            shortcuts.binding(Action::RemoveCaption).display(),
+            "Ctrl+Shift+T"
+        );
     }
 }

@@ -19,6 +19,8 @@ pub struct Settings {
     pub sample_rate: u32,
     pub audio_kbps: u32,
     pub tracks: Vec<usize>,
+    /// Burn project captions into video frames. Has no effect on audio-only output.
+    pub burn_captions: bool,
     /// Optional half-open timeline interval in nanoseconds.
     pub interval: Option<[u64; 2]>,
 }
@@ -38,6 +40,7 @@ impl Default for Settings {
             sample_rate: 48000,
             audio_kbps: 192,
             tracks: vec![0],
+            burn_captions: true,
             interval: None,
         }
     }

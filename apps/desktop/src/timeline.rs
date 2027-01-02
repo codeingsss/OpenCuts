@@ -32,6 +32,7 @@ pub struct Timeline {
     selection_press: Option<usize>,
     reveal_selection: Option<usize>,
     pub(crate) selected_marker: Option<u64>,
+    pub(crate) selected_caption: Option<u64>,
     marker_drag: Option<u64>,
     anchor: f32,
     zoom: f32,
@@ -54,6 +55,7 @@ impl Default for Timeline {
             selection_press: None,
             reveal_selection: None,
             selected_marker: None,
+            selected_caption: None,
             marker_drag: None,
             anchor: 0.,
             zoom: 96.,
@@ -328,7 +330,8 @@ impl Timeline {
         } else {
             ((ui.available_height() - 112.) / audio_tracks as f32).clamp(18., 44.)
         };
-        let video_top = 27.;
+        let caption_row = !p.captions.is_empty();
+        let video_top = if caption_row { 65. } else { 27. };
         let video_bottom = video_top + video_height * video_tracks as f32;
         let timeline_height = video_bottom + 5. + audio_height * audio_tracks as f32;
         if self.fit && extent > 0 {
@@ -352,6 +355,9 @@ impl Timeline {
                             ink,
                         );
                     };
+                    if caption_row {
+                        draw(45., "자막".into(), C::from_rgb(228, 191, 115));
+                    }
                     for track in 0..video_tracks {
                         let state = p.tracks[track];
                         draw(
@@ -719,6 +725,7 @@ impl Timeline {
                                     });
                                 if let Some(index) = clip_hit {
                                     self.selected_marker = None;
+                                    self.selected_caption = None;
                                     if self.selection_press.take() != Some(index) {
                                         update_selection(
                                             selected,
@@ -732,6 +739,7 @@ impl Timeline {
                                     }
                                 } else {
                                     self.selected_marker = None;
+                                    self.selected_caption = None;
                                     seek = Some(at(pointer.x).min(duration - 1));
                                     let timeline_top = rect.top() + video_top;
                                     if pointer.y >= timeline_top {
@@ -744,6 +752,16 @@ impl Timeline {
                             let mut t = (at(viewport.left()) as f64 / 1e9 / tick).floor() * tick;
                             let top = rect.top();
                             let bottom = top + video_bottom;
+                            if caption_row {
+                                painter.rect_filled(
+                                    Rect::from_min_max(
+                                        pos2(rect.left(), top + 28.),
+                                        pos2(rect.right(), top + 63.),
+                                    ),
+                                    3.,
+                                    C::from_rgb(42, 38, 43),
+                                );
+                            }
                             painter.rect_filled(
                                 Rect::from_min_max(
                                     pos2(rect.left(), top + video_top),
@@ -800,6 +818,7 @@ impl Timeline {
                                     selection.clear();
                                     self.selection_anchor = None;
                                     self.selected_marker = Some(marker.at);
+                                    self.selected_caption = None;
                                     m.seek(marker.at.min(duration.saturating_sub(1)));
                                 }
                                 if hit.drag_started() {
@@ -857,7 +876,56 @@ impl Timeline {
                             if !ui.input(|input| input.pointer.primary_down()) {
                                 self.marker_drag = None;
                             }
-                            if p.clips.is_empty() {
+                            for caption in &p.captions {
+                                let item = Rect::from_min_max(
+                                    pos2(x(caption.at), top + 30.),
+                                    pos2(x(caption.end).max(x(caption.at) + 3.), top + 61.),
+                                );
+                                if !item.intersects(viewport) {
+                                    continue;
+                                }
+                                let active = self.selected_caption == Some(caption.at);
+                                painter.rect_filled(
+                                    item,
+                                    4.,
+                                    if active {
+                                        C::from_rgb(150, 109, 50)
+                                    } else {
+                                        C::from_rgb(111, 79, 48)
+                                    },
+                                );
+                                if active {
+                                    painter.rect_stroke(
+                                        item,
+                                        4.,
+                                        Stroke::new(2.0_f32, C::from_rgb(255, 213, 137)),
+                                        StrokeKind::Inside,
+                                    );
+                                }
+                                ui.painter_at(item).text(
+                                    pos2(item.left() + 6., item.center().y),
+                                    Align2::LEFT_CENTER,
+                                    caption.text.lines().next().unwrap_or_default(),
+                                    FontId::proportional(12.),
+                                    WHITE,
+                                );
+                                if ui
+                                    .interact(
+                                        item,
+                                        egui::Id::new(("timeline-caption", caption.at)),
+                                        egui::Sense::click(),
+                                    )
+                                    .on_hover_text("자막 선택 · 오른쪽 속성에서 편집")
+                                    .clicked()
+                                {
+                                    self.selected_caption = Some(caption.at);
+                                    self.selected_marker = None;
+                                    selection.clear();
+                                    self.selection_anchor = None;
+                                    m.seek(caption.at.min(duration.saturating_sub(1)));
+                                }
+                            }
+                            if p.clips.is_empty() && p.captions.is_empty() {
                                 painter.text(
                                     pos2(origin + 18., top + 65.),
                                     Align2::LEFT_CENTER,
@@ -1569,7 +1637,140 @@ fn update_selection(
 mod tests {
     use super::*;
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
-    use opencuts_core::{Adjust, Clip, Marker};
+    use opencuts_core::{Adjust, Caption, Clip, Marker};
+
+    #[test]
+    fn caption_strip_click_selects_caption_and_seeks() {
+        let ctx = egui::Context::default();
+        let project = Project {
+            clips: vec![Clip {
+                timeline_start: Some(0),
+                track: 0,
+                kind: MediaKind::Video,
+                path: std::env::current_exe().expect("test executable"),
+                start: 0,
+                end: 3_000_000_000,
+                duration: 3_000_000_000,
+                codec: "fixture".into(),
+                audio: vec![],
+                audio_edits: vec![],
+                adjust: Adjust::default(),
+            }],
+            captions: vec![Caption {
+                at: 1_000_000_000,
+                end: 2_000_000_000,
+                text: "테스트 자막".into(),
+            }],
+            ..Default::default()
+        };
+        let mut lane = Timeline {
+            zoom: 100.,
+            fit: false,
+            ..Default::default()
+        };
+        let mut selected = 0;
+        let mut selection = vec![0];
+        let mut monitor = Monitor::default();
+        let bin = Bin::default();
+        let mut frame = |events: Vec<Event>| {
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 500.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        lane.draw(
+                            ui,
+                            &project,
+                            &mut selected,
+                            &mut selection,
+                            &mut monitor,
+                            &bin,
+                        );
+                    });
+                },
+            );
+        };
+        let pointer = |pressed| {
+            let pos = pos2(205., 50.);
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        };
+        frame(vec![]);
+        frame(pointer(true));
+        frame(pointer(false));
+        assert_eq!(lane.selected_caption, Some(1_000_000_000));
+        assert!(selection.is_empty());
+        assert_eq!(monitor.position, 1_000_000_000);
+    }
+
+    #[test]
+    fn caption_only_timeline_keeps_playhead_seek_active() {
+        let ctx = egui::Context::default();
+        let project = Project {
+            captions: vec![Caption {
+                at: 0,
+                end: 2_000_000_000,
+                text: "자막".into(),
+            }],
+            ..Default::default()
+        };
+        let mut lane = Timeline {
+            zoom: 100.,
+            fit: false,
+            ..Default::default()
+        };
+        let mut selected = 0;
+        let mut selection = Vec::new();
+        let mut monitor = Monitor::default();
+        let bin = Bin::default();
+        let mut frame = |events: Vec<Event>| {
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000., 500.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        lane.draw(
+                            ui,
+                            &project,
+                            &mut selected,
+                            &mut selection,
+                            &mut monitor,
+                            &bin,
+                        );
+                    });
+                },
+            );
+        };
+        let pointer = |pressed| {
+            let pos = pos2(205., 105.);
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        };
+        frame(vec![]);
+        frame(pointer(true));
+        frame(pointer(false));
+        assert!((950_000_000..1_100_000_000).contains(&monitor.position));
+    }
 
     #[test]
     fn ruler_marker_click_and_drag_selects_and_moves_marker() {

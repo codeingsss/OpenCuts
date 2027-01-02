@@ -78,14 +78,14 @@ fn opened_at(path: PathBuf, recent_file: &Path) -> Result<Event> {
         ),
     };
     let list = remember_at(&path, recent_file);
-    Ok(Event::Open(OpenedProject {
+    Ok(Event::Open(Box::new(OpenedProject {
         project,
         path,
         bytes,
         recent: list,
         recovery,
         recovery_warning,
-    }))
+    })))
 }
 fn destination(folder: &str, title: &str) -> Result<PathBuf> {
     let title = title.trim();
