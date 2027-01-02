@@ -891,6 +891,24 @@ impl Editor {
                 self.selected = *last;
             }
         }
+        if !busy && !self.shortcuts_open && self.shortcut_pressed(ctx, Action::PreviousClip) {
+            self.lane.select_neighbor(
+                &self.project,
+                &mut self.selected,
+                &mut self.selection,
+                self.monitor.position,
+                false,
+            );
+        }
+        if !busy && !self.shortcuts_open && self.shortcut_pressed(ctx, Action::NextClip) {
+            self.lane.select_neighbor(
+                &self.project,
+                &mut self.selected,
+                &mut self.selection,
+                self.monitor.position,
+                true,
+            );
+        }
         if !busy && self.shortcut_pressed(ctx, Action::Copy) {
             self.copy_selected();
         }
@@ -1226,6 +1244,55 @@ mod shortcut_tests {
         press(&mut editor, Key::S, false, true);
         assert!(editor.project.audio_tracks[1].solo);
         assert_eq!(editor.undo.len(), 4);
+    }
+
+    #[test]
+    fn alt_arrows_select_adjacent_clip_without_seeking() {
+        let ctx = egui::Context::default();
+        let clip = |start| Clip {
+            timeline_start: Some(start),
+            track: 0,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable"),
+            start: 0,
+            end: 1_000_000_000,
+            duration: 1_000_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        let mut editor = Editor::default();
+        editor.home.active = true;
+        editor.project.clips = vec![clip(2_000_000_000), clip(0), clip(1_000_000_000)];
+        editor.selected = 1;
+        editor.selection = vec![1];
+        editor.monitor.seek(350_000_000);
+        let press = |editor: &mut Editor, key| {
+            let modifiers = Modifiers {
+                alt: true,
+                ..Default::default()
+            };
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 900.))),
+                modifiers,
+                events: vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| editor.workspace(ctx));
+        };
+        press(&mut editor, Key::ArrowRight);
+        assert_eq!(editor.selection, [2]);
+        assert_eq!(editor.monitor.position, 350_000_000);
+        press(&mut editor, Key::ArrowLeft);
+        assert_eq!(editor.selection, [1]);
+        assert_eq!(editor.undo.len(), 0);
     }
 }
 fn ui_take_import(ctx: &egui::Context) -> bool {

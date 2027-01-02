@@ -85,6 +85,17 @@ impl Editor {
                         self.selected = *last;
                     }
                 }
+                "keyboardnext" if self.project.clips.len() > 1 => {
+                    self.selected = 0;
+                    self.selection = vec![0];
+                    self.lane.select_neighbor(
+                        &self.project,
+                        &mut self.selected,
+                        &mut self.selection,
+                        self.monitor.position,
+                        true,
+                    );
+                }
                 "splitall" => {
                     self.selected = 0;
                     self.selection = vec![0];

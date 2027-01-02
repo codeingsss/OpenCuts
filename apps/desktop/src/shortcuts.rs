@@ -22,6 +22,8 @@ pub enum Action {
     PlayPause,
     PreviousFrame,
     NextFrame,
+    PreviousClip,
+    NextClip,
     FocusPreview,
     Escape,
     TimelineStart,
@@ -53,7 +55,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 47] = [
         Self::NewProject,
         Self::Save,
         Self::SaveCopy,
@@ -71,6 +73,8 @@ impl Action {
         Self::PlayPause,
         Self::PreviousFrame,
         Self::NextFrame,
+        Self::PreviousClip,
+        Self::NextClip,
         Self::FocusPreview,
         Self::Escape,
         Self::TimelineStart,
@@ -120,6 +124,8 @@ impl Action {
             Self::PlayPause => "재생 / 일시 정지",
             Self::PreviousFrame => "이전 프레임",
             Self::NextFrame => "다음 프레임",
+            Self::PreviousClip => "같은 트랙 이전 클립 선택",
+            Self::NextClip => "같은 트랙 다음 클립 선택",
             Self::FocusPreview => "미리보기 집중",
             Self::Escape => "집중 모드 나가기",
             Self::TimelineStart => "타임라인 처음으로",
@@ -258,6 +264,24 @@ impl Default for Shortcuts {
                 (PlayPause, Binding::new("Space", false)),
                 (PreviousFrame, Binding::new("ArrowLeft", false)),
                 (NextFrame, Binding::new("ArrowRight", false)),
+                (
+                    PreviousClip,
+                    Binding {
+                        key: "ArrowLeft".into(),
+                        command: false,
+                        shift: false,
+                        alt: true,
+                    },
+                ),
+                (
+                    NextClip,
+                    Binding {
+                        key: "ArrowRight".into(),
+                        command: false,
+                        shift: false,
+                        alt: true,
+                    },
+                ),
                 (FocusPreview, Binding::new("F", false)),
                 (Escape, Binding::new("Escape", false)),
                 (TimelineStart, Binding::new("Home", false)),
@@ -396,6 +420,21 @@ impl Shortcuts {
         self.capturing.is_none() && self.binding(action).matches(input)
     }
 
+    fn bind(&mut self, action: Action, binding: Binding) -> Result<(), String> {
+        if let Some(other) = Action::ALL
+            .into_iter()
+            .find(|other| *other != action && self.binding(*other) == &binding)
+        {
+            return Err(format!(
+                "{}는 이미 ‘{}’에 지정되어 있습니다.",
+                binding.display(),
+                other.label()
+            ));
+        }
+        self.bindings.insert(action, binding);
+        Ok(())
+    }
+
     pub fn window(&mut self, ctx: &egui::Context, open: &mut bool) {
         let screen = ctx.screen_rect();
         let height = (screen.height() - 80.).clamp(320., 760.);
@@ -480,11 +519,15 @@ impl Shortcuts {
                                 })
                             })
                         {
-                            self.bindings
-                                .insert(action, Binding::from_event(key, modifiers));
-                            self.capturing = None;
-                            if let Err(error) = self.save() {
-                                self.error = error.to_string();
+                            match self.bind(action, Binding::from_event(key, modifiers)) {
+                                Ok(()) => {
+                                    self.capturing = None;
+                                    self.error.clear();
+                                    if let Err(error) = self.save() {
+                                        self.error = error.to_string();
+                                    }
+                                }
+                                Err(error) => self.error = error,
                             }
                         }
                     });
@@ -540,6 +583,14 @@ mod tests {
             "Ctrl+Shift+D"
         );
         assert_eq!(shortcuts.binding(Action::PlayPause).display(), "Space");
+        assert_eq!(
+            shortcuts.binding(Action::PreviousClip).display(),
+            "Alt+ArrowLeft"
+        );
+        assert_eq!(
+            shortcuts.binding(Action::NextClip).display(),
+            "Alt+ArrowRight"
+        );
         assert_eq!(shortcuts.binding(Action::ToggleRollTool).display(), "T");
         assert_eq!(shortcuts.binding(Action::ToggleSlipTool).display(), "S");
         assert_eq!(
@@ -609,5 +660,19 @@ mod tests {
             assert!(ctx.input(|i| shortcuts.matches(Action::Save, i)));
             assert!(!ctx.input(|i| Binding::new("K", false).matches(i)));
         });
+    }
+
+    #[test]
+    fn duplicate_binding_is_rejected_without_changing_existing_keys() {
+        let mut shortcuts = Shortcuts::default();
+        for (index, action) in Action::ALL.into_iter().enumerate() {
+            for other in &Action::ALL[index + 1..] {
+                assert_ne!(shortcuts.binding(action), shortcuts.binding(*other));
+            }
+        }
+        let original = shortcuts.binding(Action::NextClip).clone();
+        let duplicate = shortcuts.binding(Action::PreviousClip).clone();
+        assert!(shortcuts.bind(Action::NextClip, duplicate).is_err());
+        assert_eq!(shortcuts.binding(Action::NextClip), &original);
     }
 }

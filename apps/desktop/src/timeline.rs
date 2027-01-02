@@ -30,6 +30,7 @@ pub struct Timeline {
     marquee_base: Vec<usize>,
     selection_anchor: Option<usize>,
     selection_press: Option<usize>,
+    reveal_selection: Option<usize>,
     anchor: f32,
     zoom: f32,
     tracks: usize,
@@ -49,6 +50,7 @@ impl Default for Timeline {
             marquee_base: Vec::new(),
             selection_anchor: None,
             selection_press: None,
+            reveal_selection: None,
             anchor: 0.,
             zoom: 96.,
             tracks: 2,
@@ -63,6 +65,62 @@ impl Default for Timeline {
     }
 }
 impl Timeline {
+    /// Select the adjacent clip in the active video lane by timeline time.
+    /// With no active selection, choose a clip around the playhead across lanes.
+    pub(crate) fn select_neighbor(
+        &mut self,
+        project: &Project,
+        selected: &mut usize,
+        selection: &mut Vec<usize>,
+        playhead: u64,
+        forward: bool,
+    ) {
+        let starts = project.clip_starts();
+        let active = selection
+            .contains(selected)
+            .then(|| project.clips.get(*selected))
+            .flatten();
+        let mut ordered: Vec<_> = project
+            .clips
+            .iter()
+            .enumerate()
+            .filter(|(_, clip)| active.is_none_or(|current| clip.track == current.track))
+            .map(|(index, clip)| (starts[index], clip.track, index))
+            .collect();
+        ordered.sort_unstable();
+        let target = if active.is_some() {
+            ordered
+                .iter()
+                .position(|(_, _, index)| *index == *selected)
+                .and_then(|position| {
+                    if forward {
+                        ordered.get(position + 1)
+                    } else {
+                        position
+                            .checked_sub(1)
+                            .and_then(|previous| ordered.get(previous))
+                    }
+                })
+        } else if forward {
+            ordered
+                .iter()
+                .find(|(start, _, _)| *start >= playhead)
+                .or_else(|| ordered.last())
+        } else {
+            ordered
+                .iter()
+                .rev()
+                .find(|(start, _, _)| *start <= playhead)
+                .or_else(|| ordered.first())
+        };
+        if let Some(&(_, _, index)) = target {
+            *selected = index;
+            *selection = vec![index];
+            self.selection_anchor = Some(index);
+            self.reveal_selection = Some(index);
+        }
+    }
+
     #[cfg(feature = "ui-check")]
     pub(crate) fn show_rolling_for_visual_check(&mut self) {
         self.rolling = true;
@@ -674,6 +732,10 @@ impl Timeline {
                                     pos2(x(start), row_top),
                                     pos2(x(end), row_top + video_height - 2.),
                                 );
+                                if self.reveal_selection == Some(i) {
+                                    ui.scroll_to_rect(item, Some(egui::Align::Center));
+                                    self.reveal_selection = None;
+                                }
                                 if self.snap
                                     && let Some(ns) = seek
                                     && (x(ns) - x(start)).abs() <= 5.
@@ -1269,6 +1331,48 @@ fn update_selection(
 mod tests {
     use super::*;
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
+    use opencuts_core::{Adjust, Clip};
+
+    #[test]
+    fn keyboard_navigation_uses_timeline_order_on_the_active_lane() {
+        let clip = |track, timeline_start| Clip {
+            timeline_start: Some(timeline_start),
+            track,
+            kind: MediaKind::Video,
+            path: std::env::current_exe().expect("test executable"),
+            start: 0,
+            end: 1_000_000_000,
+            duration: 1_000_000_000,
+            codec: "fixture".into(),
+            audio: vec![],
+            audio_edits: vec![],
+            adjust: Adjust::default(),
+        };
+        let project = Project {
+            clips: vec![
+                clip(0, 2_000_000_000),
+                clip(1, 0),
+                clip(0, 0),
+                clip(0, 1_000_000_000),
+            ],
+            ..Default::default()
+        };
+        let mut lane = Timeline::default();
+        let mut selected = 2;
+        let mut selection = vec![2];
+        lane.select_neighbor(&project, &mut selected, &mut selection, 0, true);
+        assert_eq!(selection, [3]);
+        lane.select_neighbor(&project, &mut selected, &mut selection, 0, true);
+        assert_eq!(selection, [0]);
+        assert_eq!(lane.reveal_selection, Some(0));
+        lane.select_neighbor(&project, &mut selected, &mut selection, 0, true);
+        assert_eq!(selection, [0], "end of lane does not wrap to another lane");
+        lane.select_neighbor(&project, &mut selected, &mut selection, 0, false);
+        assert_eq!(selection, [3]);
+        selection.clear();
+        lane.select_neighbor(&project, &mut selected, &mut selection, 1_500_000_000, true);
+        assert_eq!(selection, [0], "no active selection starts near playhead");
+    }
 
     #[test]
     fn track_header_buttons_emit_lock_and_visibility_commands() {
