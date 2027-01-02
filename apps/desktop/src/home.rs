@@ -543,6 +543,66 @@ mod launcher_tests {
             index: 0,
             at: 2_000_000_000,
         });
+        let mut timeline_frame = |events| {
+            let mut command = None;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100., 360.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        command = app.lane.draw(
+                            ui,
+                            &app.project,
+                            &mut app.selected,
+                            &mut app.selection,
+                            &mut app.monitor,
+                            &app.media,
+                        );
+                    });
+                },
+            );
+            (output, command)
+        };
+        let (output, _) = timeline_frame(vec![]);
+        let clip = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill == egui::Color32::from_rgb(18, 128, 126)
+                        && rect.rect.height() > 60. =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .context("selected clip in timeline")?;
+        let start = clip.center();
+        let end = start + egui::vec2(10., 76.);
+        timeline_frame(vec![
+            egui::Event::PointerMoved(start),
+            egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        timeline_frame(vec![egui::Event::PointerMoved(end)]);
+        let (_, command) = timeline_frame(vec![egui::Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        app.edit(command.context("clip drag command")?);
+        assert_eq!(app.project.clips[0].track, 1);
         app.save_current(&ctx);
         let answer = app
             .pending
@@ -554,6 +614,7 @@ mod launcher_tests {
         let (restored, _) = snapshot(&path)?;
         assert_eq!(restored, app.project);
         assert_eq!(restored.clips.len(), 2);
+        assert_eq!(restored.clips[0].track, 1);
         fs::remove_file(&path)?;
         Ok(())
     }
